@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LedgerScreen(model: LedgerViewModel) {
     val entries by model.entries.collectAsState()
+    val categoryContext = LocalContext.current
+    val categoryBook = remember(categoryContext) { CategoryBook(categoryContext) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(true) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
@@ -101,7 +103,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (!settings) Column(Modifier.imePadding().navigationBarsPadding()) {
-                QuickPad(model, saved = {
+                QuickPad(model, categoryBook, saved = {
                     notice("已记入今天")
                 }, failed = { notice("保存失败") })
             }
@@ -148,10 +150,38 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
 
                     item {
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索当前流水") }, singleLine = true)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(query, { query = it }, Modifier.weight(1f),
+                                label = { Text("搜索当前流水") }, singleLine = true)
+                            val searchKinds = filter?.let { listOf(it) } ?: listOf(Kind.EXPENSE, Kind.INCOME, Kind.TRANSFER)
+                            val used = entries.filter { entry ->
+                                filter == null || filter == entry.kind ||
+                                    (filter == Kind.EXPENSE && entry.kind == Kind.REFUND)
+                            }.map(Entry::category)
+                            val options = (searchKinds.flatMap(categoryBook::list) + used).distinct()
+                            var categorySearch by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(onClick = { categorySearch = true }, modifier = Modifier.widthIn(max = 144.dp)) {
+                                    Text(selectedCategory ?: "分类", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                                DropdownMenu(categorySearch, { categorySearch = false }) {
+                                    DropdownMenuItem({ Text("全部分类") }, onClick = {
+                                        selectedCategory = null
+                                        categorySearch = false
+                                    })
+                                    options.forEach { option ->
+                                        DropdownMenuItem({ Text(option) }, onClick = {
+                                            selectedCategory = option
+                                            categorySearch = false
+                                        })
+                                    }
+                                }
+                            }
+                        }
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(null, Kind.EXPENSE, Kind.INCOME).forEach { kind ->
-                                FilterChip(filter == kind, { filter = kind }, { Text(kind?.label ?: "全部") })
+                                FilterChip(filter == kind, { if (kind != filter) selectedCategory = null; filter = kind }, { Text(kind?.label ?: "全部") })
                             }
                         }
                     }
@@ -169,7 +199,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.1", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.2", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -184,7 +214,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
     }
     if (creating) {
         key("create") {
-            EntryDialog(null, { creating = false }, { rows, done ->
+            EntryDialog(null, categoryBook, { creating = false }, { rows, done ->
                 model.save(rows) { ok ->
                     done(ok)
                     if (ok) {
@@ -201,7 +231,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
     }
     val editing = entries.firstOrNull { it.id == editorId }
     if (editing != null && deleting == null) key(editing.id) {
-        EntryDialog(editing, { editorId = null }, { rows, done ->
+        EntryDialog(editing, categoryBook, { editorId = null }, { rows, done ->
             model.save(rows) { ok -> done(ok); if (ok) editorId = null }
         }, { deleting = editing })
     }
@@ -278,7 +308,7 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EntryDialog(
-    entry: Entry?, close: () -> Unit,
+    entry: Entry?, book: CategoryBook, close: () -> Unit,
     save: (List<Entry>, (Boolean) -> Unit) -> Unit, remove: (() -> Unit)? = null
 ) {
     var quick by rememberSaveable { mutableStateOf(entry == null) }
@@ -327,9 +357,9 @@ private fun EntryDialog(
                         }
                     }
                     Box {
-                        OutlinedButton({ categoryMenu = true }) { Text("分类　" + (selectedCategory ?: category(title, kind))) }
+                        OutlinedButton({ categoryMenu = true }) { Text("分类　" + (selectedCategory ?: book.suggest(title, kind))) }
                         DropdownMenu(categoryMenu, { categoryMenu = false }) {
-                            categories.forEach { option -> DropdownMenuItem({ Text(option) }, { selectedCategory = option; categoryMenu = false }) }
+                            book.list(kind).forEach { option -> DropdownMenuItem({ Text(option) }, { selectedCategory = option; categoryMenu = false }) }
                         }
                     }
                     OutlinedTextField(date, { date = it }, label = { Text("日期（YYYY-MM-DD）") }, singleLine = true)
@@ -355,7 +385,7 @@ private fun EntryDialog(
                         error = "请输入内容、有效日期和大于零的金额，金额最多两位小数。"
                     } else {
                         val row = Entry(title = title.trim(), cents = value, kind = kind,
-                            category = selectedCategory ?: category(title, kind), date = day.toString(), note = note.trim())
+                            category = selectedCategory ?: book.suggest(title, kind), date = day.toString(), note = note.trim())
                         submit(listOf(if (entry == null) row else row.copy(id = entry.id, zone = entry.zone)))
                     }
                 }
@@ -371,11 +401,14 @@ private fun EntryDialog(
 }
 
 @Composable
-private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Unit) {
+private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Unit, failed: () -> Unit) {
     var note by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(Kind.EXPENSE) }
     var busy by remember { mutableStateOf(false) }
+    var assigned by rememberSaveable { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    val suggested = book.suggest(note, kind)
     val value = cents(amount)
     fun press(key: String) {
         amount = when {
@@ -396,15 +429,18 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(Kind.EXPENSE, Kind.INCOME).forEach { choice ->
-                        FilterChip(kind == choice, { kind = choice }, { Text(choice.label, color = if (choice == Kind.INCOME) IncomeColor else ExpenseColor) })
+                        FilterChip(kind == choice, { if (kind != choice) assigned = null; kind = choice }, { Text(choice.label, color = if (choice == Kind.INCOME) IncomeColor else ExpenseColor) })
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         note, { note = it }, Modifier.weight(1f),
                         placeholder = { Text("买了什么？可填备注") },
                         singleLine = true, enabled = !busy
                     )
+                    OutlinedButton(onClick = { choosing = true }, enabled = !busy, modifier = Modifier.widthIn(max = 136.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                        Text(assigned ?: "分类", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
                     Text("¥" + amount.ifEmpty { "0" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -427,11 +463,12 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
                             busy = true
                             val title = note.trim().ifBlank { if (kind == Kind.INCOME) "日常收入" else "日常支出" }
                             model.save(listOf(Entry(title = title, cents = confirmed, kind = kind,
-                                category = category(title, kind)))) { ok ->
+                                category = assigned ?: suggested))) { ok ->
                                 busy = false
                                 if (ok) {
                                     note = ""
                                     amount = ""
+                                    assigned = null
                                     saved()
                                 } else failed()
                             }
@@ -444,6 +481,7 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
             }
         }
     }
+    if (choosing) CategoryPicker(book, kind, suggested, assigned, { choosing = false }) { assigned = it }
 }
 
 @Composable
