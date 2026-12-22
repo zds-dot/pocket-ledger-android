@@ -75,6 +75,19 @@ class PaymentSmoke {
         ScreenDraft aggregate = ScreenLedgerRulesKt.recognizeScreen(
             "美团\n订单状态 已完成\n商品金额 ¥30.00\n商品名称: 老乡鸡\n实付 ¥10.74", today);
         check(aggregate != null && "老乡鸡".equals(aggregate.getProduct()), "ignore product charge label");
+        check(CaptureInboxKt.textEntries("早餐 12 元\n打车 18 元", today).size() == 2, "batch text from one input");
+        check(CaptureInboxKt.textEntries(
+            "支付宝\n支付成功\n商品 早餐\n¥12.00\n\n支付宝\n支付成功\n商品 打车\n¥18.00", today).size() == 2,
+            "two pasted transaction details");
+        var safeCapture = ScreenLedgerRulesKt.recognizeScreen(
+            "微信支付\n支付成功\n商品 老乡鸡\n¥18.00\n交易时间 2026-12-22 09:00:00", today);
+        var sameCapture = ScreenLedgerRulesKt.recognizeScreen(
+            "微信支付\n支付成功\n商品 老乡鸡\n¥18.00\n交易时间 2026-12-22 09:00:00", today);
+        check(CaptureInboxKt.captureKey(safeCapture).equals(CaptureInboxKt.captureKey(sameCapture)),
+            "repeat screenshots receive the same stable ID");
+        var impreciseCapture = ScreenLedgerRulesKt.recognizeScreen(
+            "微信支付\n支付成功\n商品 老乡鸡\n¥18.00\n交易时间 2026-12-22 09:00", today);
+        check(CaptureInboxKt.captureKey(impreciseCapture) == null, "minute-only screenshot held for review");
         System.out.println("Payment smoke tests passed");
     }
 }

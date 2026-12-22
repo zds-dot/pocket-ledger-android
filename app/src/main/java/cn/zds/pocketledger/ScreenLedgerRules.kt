@@ -14,7 +14,9 @@ internal data class ScreenDraft(
     val flow: ScreenFlow,
     val platform: String?,
     val product: String?,
-    val transactionTime: String?
+    val transactionTime: String?,
+    val hasReference: Boolean,
+    val hasPreciseTime: Boolean
 ) {
     fun confirmed(category: String): Entry = entry.copy(category = category)
 }
@@ -294,7 +296,11 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     }.distinct()
     val date = parsed.map { it.first }.distinct().singleOrNull()
     val timestamp = parsed.filter { it.first == date }.mapNotNull { it.second }.distinct().singleOrNull()
-    val transactionTime = date?.let { if (timestamp == null) it.toString() else "$it $timestamp" }
+    val hasPreciseTime = timestamp != null && matches.any { it.groupValues[6].isNotBlank() }
+    val timePattern = if (hasPreciseTime) "HH:mm:ss" else "HH:mm"
+    val transactionTime = date?.let {
+        if (timestamp == null) it.toString() else "$it " + timestamp.format(java.time.format.DateTimeFormatter.ofPattern(timePattern))
+    }
     val platform = orderPlatform ?: paymentChannel
     val title = screenTitle(platform, product, kind)
     val entry = Entry(title = title, cents = amount, kind = kind, category = "",
@@ -305,5 +311,5 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         ).joinToString(" · "))
     val ref = fields.one(refLabels)?.filterNot(Char::isWhitespace)?.takeIf { it.matches(Regex("[0-9A-Za-z_-]{8,64}")) }
     val unique = if (channel != null && ref != null) entry.copy(id = paymentId(channel, kind, ref)) else entry
-    return ScreenRead.Ready(ScreenDraft(unique, flow, platform, product, transactionTime))
+    return ScreenRead.Ready(ScreenDraft(unique, flow, platform, product, transactionTime, channel != null && ref != null, hasPreciseTime))
 }

@@ -130,7 +130,7 @@ class ScreenLedgerService : Service() {
         if (processing || display == null) return
         processing = true
         captureTicket++
-        showProgress("1/2 正在截取")
+        showProgress(5, "取得画面")
         main.postDelayed({
             val target = display ?: return@postDelayed
             try {
@@ -180,7 +180,7 @@ class ScreenLedgerService : Service() {
             showCaptureError("没有取得画面。页面可能限制截屏，请切到交易详情后重试。")
             return
         }
-        showProgress("2/2 正在识别")
+        showProgress(25, "识别整页文字")
         val ticket = captureTicket
         val timeout = Runnable {
             if (ticket == captureTicket && processing) {
@@ -197,24 +197,11 @@ class ScreenLedgerService : Service() {
                 bitmap.recycle()
                 main.removeCallbacks(timeout)
                 if (ticket == captureTicket && display != null) {
-                    processing = false
                     if (!task.isSuccessful) {
+                        processing = false
                         showCaptureError("文字识别失败，请重试。")
                     } else {
-                        val today = LocalDate.now()
-                        val grouped = readScreen(screenRows(task.result), today)
-                        val original = readScreen(task.result.text, today)
-                        if (grouped is ScreenRead.Ready && original is ScreenRead.Ready &&
-                            (grouped.draft.entry.cents != original.draft.entry.cents ||
-                                grouped.draft.entry.kind != original.draft.entry.kind || grouped.draft.flow != original.draft.flow)
-                        ) {
-                            showCaptureError("金额或收支方向有冲突，暂不入账。请打开完整交易详情。")
-                        } else {
-                            val ready = listOfNotNull((grouped as? ScreenRead.Ready)?.draft, (original as? ScreenRead.Ready)?.draft)
-                                .maxByOrNull { (if (it.product != null) 8 else 0) + listOfNotNull(it.platform, it.transactionTime).size }
-                            if (ready != null) showReview(ready)
-                            else showCaptureError((grouped as ScreenRead.Uncertain).reason)
-                        }
+                        processCapturedText(screenRows(task.result), task.result.text, ticket)
                     }
                 }
             }
@@ -226,14 +213,14 @@ class ScreenLedgerService : Service() {
         }
     }
 
-    private fun showProgress(step: String) = panel(true, Gravity.END or Gravity.BOTTOM) {
+    private fun showProgress(percent: Int, step: String) = panel(true, Gravity.END or Gravity.BOTTOM) {
         val context = this@ScreenLedgerService
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(7), dp(10), dp(7))
-            addView(ProgressBar(context), LinearLayout.LayoutParams(dp(20), dp(20)))
+            if (percent < 100) addView(ProgressBar(context), LinearLayout.LayoutParams(dp(20), dp(20)))
             addView(TextView(context).apply {
-                text = step
+                text = "$percent% · $step"
                 textSize = 14f
                 setTextColor(0xff17263a.toInt())
                 setPadding(dp(10), 0, 0, 0)
@@ -378,69 +365,48 @@ class ScreenLedgerService : Service() {
         }.ifBlank { text.text }
     }
 
-    private fun showReview(draft: ScreenDraft) = panel(true) {
-        val entry = draft.entry
-        val context = this@ScreenLedgerService
-        val labels = listOf(
-            "${draft.flow.label}  ${money(entry.cents)}",
-            "平台  ${draft.platform ?: "未识别"}",
-            "商品或服务  ${draft.product ?: "未识别"}",
-            "交易时间  ${draft.transactionTime ?: "未识别 · 记账日 ${entry.date}"}"
-        )
-        addView(TextView(context).apply {
-            text = labels.joinToString("\n")
-            textSize = 16f
-            maxWidth = dp(300)
-            setTextColor(0xff17263a.toInt())
-            setPadding(dp(10), dp(8), dp(10), dp(4))
-        })
-        val categoryKind = when {
-            entry.kind == Kind.REFUND -> Kind.EXPENSE
-            draft.flow == ScreenFlow.RECEIVE -> Kind.INCOME
-            else -> Kind.EXPENSE
-        }
-        val categoryNames = CategoryBook(applicationContext).list(categoryKind)
-        var selection: String? = null
-        val options = ScrollView(context).apply { visibility = android.view.View.GONE }
-        val categoryButton = action("分类 · 请选择") {
-            options.visibility = if (options.visibility == android.view.View.VISIBLE) android.view.View.GONE else android.view.View.VISIBLE
-        }
-        val buttons = LinearLayout(context)
-        buttons.addView(action("取消", ::showButton))
-        val save = action("确认入账") {
-            val category = selection ?: return@action
-            val confirmed = draft.confirmed(category)
-            for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = false
-            categoryButton.isEnabled = false
-            scope.launch {
-                try {
-                    val stored = withContext(Dispatchers.IO) {
-                        LedgerDb.open(applicationContext).entries().insertNew(listOf(confirmed)).single() != -1L
-                    }
-                    toast(if (stored) "已加入青账流水" else "这笔交易已经入账")
-                    if (display != null) showButton()
-                } catch (_: android.database.SQLException) {
-                    for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = true
-                    categoryButton.isEnabled = true
-                    toast("保存失败，请重试。")
+    private fun processCapturedText(groupedText: String, fullText: String, ticket: Int) {
+        showProgress(65, "整理账单")
+        scope.launch {
+            val today = LocalDate.now()
+            val (grouped, original) = withContext(Dispatchers.Default) {
+                readScreen(groupedText, today) to readScreen(fullText, today)
+            }
+            if (ticket != captureTicket || display == null) return@launch
+            val candidates = listOfNotNull((grouped as? ScreenRead.Ready)?.draft, (original as? ScreenRead.Ready)?.draft)
+            val ready = candidates.maxByOrNull { (if (it.product != null) 8 else 0) + listOfNotNull(it.platform, it.transactionTime).size }
+            val conflict = candidates.map { Triple(it.entry.cents, it.entry.kind, it.flow) }.distinct().size > 1
+            val key = ready?.let(::captureKey)
+            val reason = when {
+                conflict -> "金额或收支方向有冲突。"
+                ready == null -> (grouped as ScreenRead.Uncertain).reason
+                ready.platform == null -> "没有识别到平台。"
+                ready.product == null && ready.entry.kind == Kind.EXPENSE -> "没有识别到商品或服务。"
+                key == null -> "缺少交易单号或完整时间，无法排除重复。"
+                else -> null
+            }
+            val source = fullText.ifBlank { groupedText }
+            if (reason != null) {
+                processing = false
+                CaptureInbox.put(source, reason)
+                showCaptureError(if (source.isBlank()) reason else reason + "已放入青账待处理。")
+                return@launch
+            }
+            val entry = requireNotNull(ready).confirmed("其他").copy(id = requireNotNull(key))
+            showProgress(85, "写入流水")
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    LedgerDb.open(applicationContext).entries().insertNew(listOf(entry)).single() != -1L
                 }
+                processing = false
+                showProgress(100, if (saved) "已入账 " + money(entry.cents) else "这笔已经入账")
+                main.postDelayed({ if (display != null && !processing && ticket == captureTicket) showButton() }, 1800)
+            } catch (_: android.database.SQLException) {
+                processing = false
+                CaptureInbox.put(source, "写入失败。")
+                showCaptureError("写入失败，已放入青账待处理。")
             }
-        }.apply { isEnabled = false }
-        options.addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            categoryNames.forEach { category ->
-                addView(action(category) {
-                    selection = category
-                    categoryButton.text = "分类 · $category"
-                    options.visibility = android.view.View.GONE
-                    save.isEnabled = true
-                }, LinearLayout.LayoutParams(-1, -2))
-            }
-        })
-        addView(categoryButton, LinearLayout.LayoutParams(-1, -2))
-        addView(options, LinearLayout.LayoutParams(-1, dp(160)))
-        buttons.addView(save)
-        addView(buttons)
+        }
     }
 
     private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL, content: LinearLayout.() -> Unit) {
