@@ -37,6 +37,7 @@ class ScreenLedgerService : Service() {
     private var reader: ImageReader? = null
     private var overlay: LinearLayout? = null
     private var processing = false
+    private var captureTicket = 0
     private var width = 1
     private var height = 1
     private var density = 1
@@ -62,7 +63,7 @@ class ScreenLedgerService : Service() {
         if (projection != null) return START_NOT_STICKY
         val result = intent?.let { IntentCompat.getParcelableExtra(it, "projection", Intent::class.java) }
         if (result == null || !Settings.canDrawOverlays(this)) {
-            toast("请在青账设置中授权后启动。")
+            toast("请从青账首页授权后启动。")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -122,13 +123,15 @@ class ScreenLedgerService : Service() {
     private fun requestFrame() {
         if (processing || display == null) return
         processing = true
-        clearOverlay()
+        captureTicket++
+        showProgress("1/2 正在截取")
         main.postDelayed({
             val target = display ?: return@postDelayed
             try {
                 val source = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
                 reader = source
                 source.setOnImageAvailableListener({ imageReader ->
+                    if (reader !== imageReader) return@setOnImageAvailableListener
                     val bitmap = runCatching { imageReader.acquireLatestImage()?.use(::toBitmap) }.getOrNull()
                     if (bitmap != null) finishFrame(bitmap)
                 }, main)
@@ -168,29 +171,83 @@ class ScreenLedgerService : Service() {
         detachFrame()
         if (bitmap == null) {
             processing = false
-            toast("没有取得页面画面，请确认系统允许截屏。")
-            showButton()
+            showCaptureError("没有取得画面。页面可能限制截屏，请切到交易详情后重试。")
             return
         }
-        val engine = recognizer ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-            .also { recognizer = it }
-        engine.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
-            bitmap.recycle()
-            if (display != null) {
+        showProgress("2/2 正在识别")
+        val ticket = captureTicket
+        val timeout = Runnable {
+            if (ticket == captureTicket && processing) {
+                captureTicket++
                 processing = false
-                val entry = if (task.isSuccessful) recognizeScreen(screenRows(task.result), LocalDate.now()) else null
-                if (entry == null) {
-                    toast("没有识别出唯一金额和交易状态，请打开交易详情重试。")
-                    showButton()
-                } else showReview(entry)
+                showCaptureError("识别超时，请重试。")
             }
         }
+        try {
+            val engine = recognizer ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                .also { recognizer = it }
+            main.postDelayed(timeout, 15_000L)
+            engine.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
+                bitmap.recycle()
+                main.removeCallbacks(timeout)
+                if (ticket == captureTicket && display != null) {
+                    processing = false
+                    if (!task.isSuccessful) {
+                        showCaptureError("文字识别失败，请重试。")
+                    } else {
+                        val text = screenRows(task.result)
+                        val entry = recognizeScreen(text, LocalDate.now())
+                        when {
+                            entry != null -> showReview(entry)
+                            text.isBlank() -> showCaptureError("没有读到页面文字。请确认交易详情可截屏后重试。")
+                            else -> showCaptureError("没读到明确的交易状态和金额，请打开完整交易详情后重试。")
+                        }
+                    }
+                }
+            }
+        } catch (_: RuntimeException) {
+            bitmap.recycle()
+            main.removeCallbacks(timeout)
+            processing = false
+            showCaptureError("文字识别无法启动，请重试。")
+        }
+    }
+
+    private fun showProgress(step: String) = panel(true, Gravity.END or Gravity.BOTTOM) {
+        val context = this@ScreenLedgerService
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            addView(ProgressBar(context), LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(TextView(context).apply {
+                text = step
+                textSize = 14f
+                setTextColor(0xff17263a.toInt())
+                setPadding(dp(10), 0, 0, 0)
+                accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+        })
+    }
+
+    private fun showCaptureError(message: String) = panel(true) {
+        val context = this@ScreenLedgerService
+        addView(TextView(context).apply {
+            text = message
+            textSize = 15f
+            setTextColor(0xff17263a.toInt())
+            maxWidth = dp(255)
+            setPadding(dp(10), dp(8), dp(10), dp(4))
+        })
+        addView(LinearLayout(context).apply {
+            addView(action("收起", ::showButton))
+            addView(action("重试", ::requestFrame))
+        })
     }
 
     private fun showButton() = panel(false) {
         val context = this@ScreenLedgerService
         addView(FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
             contentDescription = "识屏记账，长按关闭"
             isClickable = true
             setOnClickListener { requestFrame() }
@@ -262,7 +319,7 @@ class ScreenLedgerService : Service() {
         addView(buttons)
     }
 
-    private fun panel(vertical: Boolean, content: LinearLayout.() -> Unit) {
+    private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL, content: LinearLayout.() -> Unit) {
         if (display == null || !Settings.canDrawOverlays(this)) { stopSelf(); return }
         clearOverlay()
         val view = LinearLayout(this).apply {
@@ -279,8 +336,9 @@ class ScreenLedgerService : Service() {
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            gravity = position
             x = dp(12)
+            if (position and Gravity.VERTICAL_GRAVITY_MASK == Gravity.BOTTOM) y = dp(24)
         }
         try {
             windows.addView(view, params)

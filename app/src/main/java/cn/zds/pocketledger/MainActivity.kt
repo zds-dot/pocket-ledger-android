@@ -199,7 +199,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.6", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.7", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -494,12 +494,17 @@ private fun ScreenLedgerButton() {
         val data = result.data
         if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
             context.startForegroundService(Intent(context, ScreenLedgerService::class.java).putExtra("projection", data))
+        } else {
+            android.widget.Toast.makeText(context, "未启动悬浮记账：没有授权全屏共享。", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
     OutlinedButton(onClick = {
         if (Settings.canDrawOverlays(context)) {
             val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
-            capture.launch(manager.createScreenCaptureIntent())
+            val intent = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else manager.createScreenCaptureIntent()
+            capture.launch(intent)
         } else {
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 android.net.Uri.parse("package:" + context.packageName)))
