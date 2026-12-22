@@ -195,12 +195,19 @@ class ScreenLedgerService : Service() {
                     if (!task.isSuccessful) {
                         showCaptureError("文字识别失败，请重试。")
                     } else {
-                        val text = screenRows(task.result)
-                        val entry = recognizeScreen(text, LocalDate.now())
-                        when {
-                            entry != null -> showReview(entry)
-                            text.isBlank() -> showCaptureError("没有读到页面文字。请确认交易详情可截屏后重试。")
-                            else -> showCaptureError("没读到明确的交易状态和金额，请打开完整交易详情后重试。")
+                        val today = LocalDate.now()
+                        val grouped = readScreen(screenRows(task.result), today)
+                        val original = readScreen(task.result.text, today)
+                        if (grouped is ScreenRead.Ready && original is ScreenRead.Ready &&
+                            (grouped.draft.entry.cents != original.draft.entry.cents ||
+                                grouped.draft.entry.kind != original.draft.entry.kind)
+                        ) {
+                            showCaptureError("金额或收支方向有冲突，暂不入账。请打开完整交易详情。")
+                        } else {
+                            val ready = listOfNotNull((grouped as? ScreenRead.Ready)?.draft, (original as? ScreenRead.Ready)?.draft)
+                                .maxByOrNull { listOfNotNull(it.product, it.merchant, it.transactionTime, it.paymentChannel, it.fundingMethod).size }
+                            if (ready != null) showReview(ready)
+                            else showCaptureError((grouped as ScreenRead.Uncertain).reason)
                         }
                     }
                 }
@@ -287,12 +294,13 @@ class ScreenLedgerService : Service() {
             "${entry.kind.label}  ${money(entry.cents)}",
             "商品  ${draft.product ?: "未识别"}",
             "商户  ${draft.merchant ?: "未识别"}",
+            draft.orderPlatform?.let { "订单平台  $it" },
             "交易时间  ${draft.transactionTime ?: "未识别（记到 ${entry.date}）"}",
             "支付渠道  ${draft.paymentChannel ?: "未识别"}",
             "付款方式  ${draft.fundingMethod ?: "未识别"}"
         )
         addView(TextView(this@ScreenLedgerService).apply {
-            text = details.joinToString("\n")
+            text = details.filterNotNull().joinToString("\n")
             textSize = 16f
             maxWidth = dp(300)
             setTextColor(0xff17263a.toInt())

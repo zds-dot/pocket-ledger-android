@@ -34,6 +34,23 @@ class PaymentSmoke {
         check(detail != null && detail.getEntry().getCents() == 2880 && detail.getEntry().getTitle().equals("红烧牛肉面"), "prefer actual amount and product");
         check(detail.getMerchant().equals("邻里食堂") && detail.getPaymentChannel().equals("微信支付")
             && detail.getFundingMethod().equals("某银行储蓄卡") && detail.getTransactionTime().equals("2026-12-20 13:42:18"), "merchant, channel, method and time");
+        ScreenDraft meituan = ScreenLedgerRulesKt.recognizeScreen(
+            "美团外卖\n订单详情\n订单状态 已完成\n香菇滑鸡饭 ×1\n柠檬茶 ×1\n配送费 ¥4\n商品总价 ¥25\n平台优惠 ¥7\n合计实付 ￥22.00\n下单时间 2026-12-22 12:18:00",
+            today);
+        check(meituan != null && meituan.getEntry().getCents() == 2200 && meituan.getEntry().getKind() == Kind.EXPENSE
+            && meituan.getProduct().equals("香菇滑鸡饭、柠檬茶") && meituan.getOrderPlatform().equals("美团"), "Meituan order and product lines");
+        ScreenDraft goods = ScreenLedgerRulesKt.recognizeScreen(
+            "支付宝\n账单详情\n交易状态交易成功\n货物名称双肩背包\n付款方式 余额宝\n实际付款 ￥１２９．００",
+            today);
+        check(goods != null && goods.getEntry().getCents() == 12900 && goods.getProduct().equals("双肩背包"), "Alipay OCR normalization and attached labels");
+        ScreenDraft income = ScreenLedgerRulesKt.recognizeScreen("微信支付\n账单详情\n当前状态 交易成功\n+¥30.00\n服务名称 配送服务", today);
+        check(income != null && income.getEntry().getKind() == Kind.INCOME && income.getProduct().equals("配送服务"),
+            "WeChat signed income with generic completed status");
+        ScreenDraft refund = ScreenLedgerRulesKt.recognizeScreen("退款详情\n退款状态 退款成功\n原价 ¥59.00\n退款金额 5.00\n商品说明 咖啡券", today);
+        check(refund != null && refund.getEntry().getKind() == Kind.REFUND && refund.getEntry().getCents() == 500,
+            "Refund priority over original amount");
+        check(ScreenLedgerRulesKt.readScreen("支付成功\n商品说明 小票", today) instanceof ScreenRead.Uncertain, "missing amount reason");
+        check(ScreenLedgerRulesKt.recognizeScreen("美团\n待支付\n实付 ¥1.00", today) == null, "unpaid order excluded");
         System.out.println("Payment smoke tests passed");
     }
 }
