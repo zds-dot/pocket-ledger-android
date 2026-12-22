@@ -1,11 +1,11 @@
 package cn.zds.pocketledger
 
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,7 +52,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LedgerScreen(model: LedgerViewModel) {
     val entries by model.entries.collectAsState()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    BackHandler(settings) { settings = false }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
     var monthText by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
@@ -68,11 +70,13 @@ private fun LedgerScreen(model: LedgerViewModel) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(tab == 0, { tab = 0 }, { Text("账") }, label = { Text("流水") })
-                NavigationBarItem(false, { creating = true }, { Text("＋", style = MaterialTheme.typography.headlineMedium) }, label = { Text("记一笔") })
-                NavigationBarItem(tab == 1, { tab = 1 }, { Text("计") }, label = { Text("统计") })
-                NavigationBarItem(tab == 2, { tab = 2 }, { Text("设") }, label = { Text("设置") })
+            if (!settings) Column(Modifier.imePadding().navigationBarsPadding()) {
+                QuickPad(model, saved = {
+                    monthText = YearMonth.now().toString()
+                    query = ""
+                    filter = null
+                    notice("已记一笔")
+                }, failed = { notice("保存失败") })
             }
         }
     ) { padding ->
@@ -82,8 +86,13 @@ private fun LedgerScreen(model: LedgerViewModel) {
                 contentPadding = PaddingValues(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item { Text(listOf("青账", "消费统计", "设置")[tab], style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold) }
-                if (tab != 2) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = { settings = !settings }) { Text(if (settings) "返回账本" else "设置") }
+                    }
+                }
+                if (!settings) {
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { monthText = month.minusMonths(1).toString() }) { Text("上月") }
@@ -92,34 +101,16 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         }
                     }
                     item { Summary(totals(monthly)) }
-                }
-                when (tab) {
-                    0 -> {
-                        item {
-                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索本月流水") }, singleLine = true)
-                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                (listOf(null) + Kind.entries).forEach { kind ->
-                                    FilterChip(filter == kind, { filter = kind }, { Text(kind?.label ?: "全部") })
-                                }
-                            }
-                        }
-                        val visible = monthly.filter { entry ->
-                            (filter == null || filter == entry.kind) &&
-                                listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
-                        }
-                        if (visible.isEmpty()) item { Text(if (monthly.isEmpty()) "本月暂无流水。点下方「记一笔」开始。" else "没有符合条件的流水。") }
-                        items(visible, key = Entry::id) { entry ->
-                            EntryCard(entry) { editorId = entry.id }
-                        }
+                    item {
+                        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起分类统计" else "展开分类统计") }
                     }
-                    1 -> {
+                    if (expanded) {
                         val groups = monthly.filter { it.kind == Kind.EXPENSE || it.kind == Kind.REFUND }
                             .groupBy(Entry::category).mapValues { totals(it.value).expense }
                             .entries.sortedByDescending { it.value }
-                        item { Text("分类净支出", style = MaterialTheme.typography.titleLarge) }
                         if (groups.isEmpty()) item { Text("本月暂无支出。") }
                         items(groups) { group ->
-                            Card(onClick = { query = group.key; filter = null; tab = 0 }, modifier = Modifier.fillMaxWidth()) {
+                            Card(onClick = { query = group.key; filter = null; expanded = false }, modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(group.key)
                                     Text(money(group.value))
@@ -127,12 +118,31 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             }
                         }
                     }
-                    2 -> item {
-                        Text("青账 0.1.0", style = MaterialTheme.typography.titleLarge)
+
+                    item {
+                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索本月流水") }, singleLine = true)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            (listOf(null) + Kind.entries).forEach { kind ->
+                                FilterChip(filter == kind, { filter = kind }, { Text(kind?.label ?: "全部") })
+                            }
+                        }
+                    }
+                    val visible = monthly.filter { entry ->
+                        (filter == null || filter == entry.kind) &&
+                            listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
+                    }
+                    if (visible.isEmpty()) item { Text(if (monthly.isEmpty()) "本月暂无流水。" else "没有符合条件的流水。") }
+                    items(visible, key = Entry::id) { entry ->
+                        EntryCard(entry) { editorId = entry.id }
+                    }
+                } else {
+                    item {
+                        Text("青账 0.1.1", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
+                        TextButton(onClick = { creating = true }) { Text("批量文字录入／手动表单") }
                     }
                 }
             }
@@ -143,7 +153,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
             EntryDialog(null, { creating = false }, { rows, done ->
                 model.save(rows) { ok ->
                     done(ok)
-                    if (ok) { creating = false; monthText = rows.first().date.take(7); tab = 0; filter = null; query = "" }
+                    if (ok) { creating = false; monthText = rows.first().date.take(7); settings = false; filter = null; query = "" }
                 }
             })
         }
@@ -305,4 +315,74 @@ private fun EntryDialog(
             }
         }
     )
+}
+
+@Composable
+private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Unit) {
+    var note by rememberSaveable { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val value = cents(amount)
+    fun press(key: String) {
+        amount = when {
+            key == "⌫" -> amount.dropLast(1)
+            key == "." && '.' !in amount -> if (amount.isEmpty()) "0." else "$amount."
+            key == "." -> amount
+            '.' in amount && amount.substringAfter('.').length >= 2 -> amount
+            '.' !in amount && amount.length >= 9 -> amount
+            amount == "0" -> key
+            else -> amount + key
+        }
+    }
+    Surface(color = Color.White, tonalElevation = 2.dp) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        note, { note = it }, Modifier.weight(1f),
+                        placeholder = { Text("买了什么？可填备注") },
+                        singleLine = true, enabled = !busy
+                    )
+                    Text("¥" + amount.ifEmpty { "0" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(3f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(listOf("1", "2", "3"), listOf("4", "5", "6"),
+                            listOf("7", "8", "9"), listOf(".", "0", "⌫")).forEach { keys ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                keys.forEach { key ->
+                                    FilledTonalButton(
+                                        { press(key) }, Modifier.weight(1f).height(46.dp),
+                                        enabled = !busy, contentPadding = PaddingValues(0.dp)
+                                    ) { Text(key, style = MaterialTheme.typography.titleLarge) }
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val confirmed = cents(amount) ?: return@Button
+                            busy = true
+                            val title = note.trim().ifBlank { "日常支出" }
+                            model.save(listOf(Entry(title = title, cents = confirmed, kind = Kind.EXPENSE,
+                                category = category(title, Kind.EXPENSE)))) { ok ->
+                                busy = false
+                                if (ok) {
+                                    note = ""
+                                    amount = ""
+                                    saved()
+                                } else failed()
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(196.dp),
+                        enabled = value != null && !busy,
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) { Text("确认", style = MaterialTheme.typography.titleMedium) }
+                }
+            }
+        }
+    }
 }

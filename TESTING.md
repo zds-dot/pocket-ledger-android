@@ -14,3 +14,8 @@ $cache = Join-Path $env:USERPROFILE '.gradle/caches/modules-2/files-2.1'
 $stdlib = Get-ChildItem (Join-Path $cache 'org.jetbrains.kotlin/kotlin-stdlib/2.0.21') -Recurse -Filter kotlin-stdlib-2.0.21.jar | Select-Object -First 1
 java '-Dfile.encoding=UTF-8' -cp "app/build/tmp/kotlin-classes/debug;$($stdlib.FullName)" tests/LedgerSmoke.java
 ```
+
+## 0.1.1
+
+- 调试包重建并覆盖安装到 Android 16 平板（24018RPACC）。启动后核对首页备注栏、十个数字键、确认键和同页分类统计。
+- 在平板输入 12.34 元并确认入账。覆盖升级后仍可查看该笔支出。
