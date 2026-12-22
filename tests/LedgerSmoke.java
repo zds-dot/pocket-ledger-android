@@ -23,6 +23,13 @@ class LedgerSmoke {
         check(LedgerKt.parseQuick("打车0元", date) == null, "zero rejected");
         check(LedgerKt.parseQuick("付款失败23元", date) == null, "failed payment rejected");
         check(LedgerKt.parseQuick("咖啡25元奶茶", date) == null, "incomplete entry");
+        LedgerPeriod year = new LedgerPeriod(2024, 0, 0);
+        check(year.matches("2024-01-01") && year.matches("2024-12-31") && !year.matches("2025-01-01"), "full year scope");
+        LedgerPeriod month = new LedgerPeriod(2024, 2, 0);
+        check(month.matches("2024-02-29") && !month.matches("2024-03-01"), "full month scope");
+        LedgerPeriod day = new LedgerPeriod(2024, 2, 29);
+        check(day.matches("2024-02-29") && !day.matches("2024-02-28"), "single day scope");
+        check(day.withYear(2025).getDay() == 28 && day.withMonth(0).getDay() == 0, "shorter or all month bounds");
         System.out.println("Ledger smoke tests passed");
     }
 }

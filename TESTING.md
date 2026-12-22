@@ -25,3 +25,8 @@ java '-Dfile.encoding=UTF-8' -cp "app/build/tmp/kotlin-classes/debug;$($stdlib.F
 - Gradle 调试包构建、LedgerSmoke 和 PaymentSmoke 本地通过。通知规则与微信／支付宝 CSV 使用测试样例覆盖，不代表第三方真实通知模板完整覆盖。
 - 覆盖跨来源交易编号去重、含逗号的商品名、无效交易、旧编码、聊天通知排除与多金额拒绝。
 - 尚未使用真实账户交易进行端到端通知或账单验收。
+
+## 0.2.1
+
+- Gradle 调试包构建、LedgerSmoke 和 PaymentSmoke 本地通过。
+- 增加全年、整月、单日匹配以及闰日和月份切换边界测试。

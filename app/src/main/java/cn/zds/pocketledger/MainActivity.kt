@@ -38,9 +38,11 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.YearMonth
 
-private val Green = Color(0xFF11664E)
-private val Ink = Color(0xFF132D27)
-private val Paper = Color(0xFFF2F6F3)
+internal val IncomeColor = Color(0xFF176842)
+internal val ExpenseColor = Color(0xFFB3262E)
+private val Accent = Color(0xFF385C82)
+private val Ink = Color(0xFF222A34)
+private val Paper = Color(0xFFF7F8FA)
 
 class MainActivity : ComponentActivity() {
     private val ledger by viewModels<LedgerViewModel>()
@@ -49,8 +51,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
-                primary = Green, background = Paper, surface = Color.White,
-                onSurface = Ink, onBackground = Ink, secondaryContainer = Color(0xFFD7EDE3)
+                primary = Accent, background = Paper, surface = Color.White,
+                onSurface = Ink, onBackground = Ink, secondaryContainer = Color(0xFFE0EAF5)
             )) { LedgerScreen(ledger) }
         }
     }
@@ -61,14 +63,33 @@ private fun LedgerScreen(model: LedgerViewModel) {
     val entries by model.entries.collectAsState()
     var settings by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(true) }
-    var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(settings) { settings = false }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
-    var monthText by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
-    val month = YearMonth.parse(monthText)
-    val monthly = entries.filter { it.date.startsWith(monthText) }
+    val today = LocalDate.now()
+    var year by rememberSaveable { mutableIntStateOf(today.year) }
+    var monthNumber by rememberSaveable { mutableIntStateOf(today.monthValue) }
+    var day by rememberSaveable { mutableIntStateOf(0) }
+    val period = LedgerPeriod(year, monthNumber, day)
+    val periodEntries = remember(entries, period) { entries.filter { period.matches(it.date) } }
+    val month = YearMonth.of(year, if (monthNumber == 0) today.monthValue else monthNumber)
+    val calendarPeriod = LedgerPeriod(year, month.monthValue, 0)
+    val calendarEntries = remember(entries, calendarPeriod) { entries.filter { calendarPeriod.matches(it.date) } }
+    val previewDay = when {
+        day != 0 -> month.atDay(day)
+        YearMonth.from(today) == month -> today
+        else -> month.atDay(1)
+    }
+    val previewTotals = remember(calendarEntries, previewDay) {
+        totals(calendarEntries.filter { it.date == previewDay.toString() })
+    }
+    fun changePeriod(value: LedgerPeriod) {
+        year = value.year
+        monthNumber = value.month
+        day = value.day
+        selectedCategory = null
+    }
     var creating by rememberSaveable { mutableStateOf(false) }
     var editorId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Entry?>(null) }
@@ -81,10 +102,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
         bottomBar = {
             if (!settings) Column(Modifier.imePadding().navigationBarsPadding()) {
                 QuickPad(model, saved = {
-                    monthText = YearMonth.now().toString(); selectedDate = null; selectedCategory = null
-                    query = ""
-                    filter = null
-                    notice("已记一笔")
+                    notice("已记入今天")
                 }, failed = { notice("保存失败") })
             }
         }
@@ -97,32 +115,27 @@ private fun LedgerScreen(model: LedgerViewModel) {
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         TextButton(onClick = { settings = !settings }) { Text(if (settings) "返回账本" else "设置") }
                     }
                 }
                 if (!settings) {
-                    item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { monthText = month.minusMonths(1).toString(); selectedDate = null; selectedCategory = null }) { Text("上月") }
-                            Text("${month.year} 年 ${month.monthValue} 月", fontWeight = FontWeight.Medium)
-                            TextButton(onClick = { monthText = month.plusMonths(1).toString(); selectedDate = null; selectedCategory = null }) { Text("下月") }
-                        }
-                    }
-                    item { Summary(totals(monthly)) }
+                    item { PeriodHeader(period, ::changePeriod) }
+                    item { Summary(totals(periodEntries)) }
                     item {
                         TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起日历和分类统计" else "展开日历和分类统计") }
                     }
                     if (expanded) {
                         item {
-                            Text("账单日历", style = MaterialTheme.typography.titleMedium)
-                            LedgerCalendar(month, monthly, selectedDate) { selectedDate = it }
+                            CalendarWithTotals(month, calendarEntries, day, previewDay, previewTotals) { chosen ->
+                                changePeriod(LedgerPeriod(year, month.monthValue, chosen))
+                            }
                             Text("分类净支出", style = MaterialTheme.typography.titleMedium)
                         }
-                        val groups = monthly.filter { it.kind == Kind.EXPENSE || it.kind == Kind.REFUND }
+                        val groups = periodEntries.filter { it.kind == Kind.EXPENSE || it.kind == Kind.REFUND }
                             .groupBy(Entry::category).mapValues { totals(it.value).expense }
                             .entries.sortedByDescending { it.value }
-                        if (groups.isEmpty()) item { Text("本月暂无支出。") } else item { ExpensePie(groups) }
+                        if (groups.isEmpty()) item { Text("该时段暂无支出。") } else item { ExpensePie(groups) }
                         items(groups, key = { "category:" + it.key }) { group ->
                             Card(onClick = { selectedCategory = group.key; filter = null; expanded = false }, modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -135,7 +148,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
 
                     item {
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索本月流水") }, singleLine = true)
+                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索当前流水") }, singleLine = true)
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(null, Kind.EXPENSE, Kind.INCOME).forEach { kind ->
                                 FilterChip(filter == kind, { filter = kind }, { Text(kind?.label ?: "全部") })
@@ -145,22 +158,18 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     if (selectedCategory != null) item {
                         FilterChip(true, { selectedCategory = null }, { Text("${selectedCategory} ×") })
                     }
-                    if (selectedDate != null && !expanded) item {
-                        FilterChip(true, { selectedDate = null }, { Text("${selectedDate} ×") })
-                    }
-                    val visible = monthly.filter { entry ->
-                        (selectedDate == null || entry.date == selectedDate) &&
+                    val visible = periodEntries.filter { entry ->
                             (selectedCategory == null || entry.category == selectedCategory) &&
                             (filter == null || filter == entry.kind || (filter == Kind.EXPENSE && entry.kind == Kind.REFUND)) &&
                             listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
                     }
-                    if (visible.isEmpty()) item { Text(if (monthly.isEmpty()) "本月暂无流水。" else "没有符合条件的流水。") }
+                    if (visible.isEmpty()) item { Text(if (periodEntries.isEmpty()) "该时段暂无流水。" else "没有符合条件的流水。") }
                     items(visible, key = Entry::id) { entry ->
                         EntryCard(entry) { editorId = entry.id }
                     }
                 } else {
                     item {
-                        Text("青账 0.2.0", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.1", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -178,7 +187,14 @@ private fun LedgerScreen(model: LedgerViewModel) {
             EntryDialog(null, { creating = false }, { rows, done ->
                 model.save(rows) { ok ->
                     done(ok)
-                    if (ok) { creating = false; monthText = rows.first().date.take(7); selectedDate = null; selectedCategory = null; settings = false; filter = null; query = "" }
+                    if (ok) {
+                        val firstDate = LocalDate.parse(rows.first().date)
+                        changePeriod(LedgerPeriod(firstDate.year, firstDate.monthValue, 0))
+                        creating = false
+                        settings = false
+                        filter = null
+                        query = ""
+                    }
                 }
             })
         }
@@ -219,16 +235,23 @@ private fun LedgerScreen(model: LedgerViewModel) {
 
 @Composable
 private fun Summary(total: Totals) {
-    Card(colors = CardDefaults.cardColors(containerColor = Green, contentColor = Color.White)) {
-        Column(Modifier.fillMaxWidth().padding(20.dp)) {
-            Text("本月结余")
-            Text(money(total.balance), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column { Text("收入"); Text(money(total.income)) }
-                Column { Text("净支出"); Text(money(total.expense)) }
-            }
+    Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SummaryValue("收入", money(total.income), IncomeColor, Modifier.weight(1f))
+            SummaryValue("净支出", money(total.expense), ExpenseColor, Modifier.weight(1f))
+            SummaryValue("结余", money(total.balance), Ink, Modifier.weight(1f))
         }
+    }
+}
+
+@Composable
+private fun SummaryValue(label: String, value: String, color: Color, modifier: Modifier) {
+    Column(modifier) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+        Text(value, style = MaterialTheme.typography.titleMedium, color = color, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -242,7 +265,12 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
                 if (entry.note.isNotBlank()) Text(entry.note, style = MaterialTheme.typography.bodySmall)
             }
             val sign = when (entry.kind) { Kind.EXPENSE -> "−"; Kind.INCOME, Kind.REFUND -> "+"; Kind.TRANSFER -> "" }
-            Text(sign + money(entry.cents), fontWeight = FontWeight.SemiBold)
+            val color = when (entry.kind) {
+                Kind.EXPENSE -> ExpenseColor
+                Kind.INCOME, Kind.REFUND -> IncomeColor
+                Kind.TRANSFER -> Ink
+            }
+            Text(sign + money(entry.cents), color = color, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -368,7 +396,7 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(Kind.EXPENSE, Kind.INCOME).forEach { choice ->
-                        FilterChip(kind == choice, { kind = choice }, { Text(choice.label) })
+                        FilterChip(kind == choice, { kind = choice }, { Text(choice.label, color = if (choice == Kind.INCOME) IncomeColor else ExpenseColor) })
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
