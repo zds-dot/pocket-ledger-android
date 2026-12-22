@@ -194,7 +194,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.11", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.12", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -346,8 +346,9 @@ private fun EntryDialog(
                     OutlinedTextField(amount, { amount = it }, label = { Text("金额（元）") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Kind.entries.forEach { option ->
-                            FilterChip(kind == option, { kind = option; selectedCategory = null }, { Text(option.label) })
+                        listOf(Kind.EXPENSE, Kind.INCOME).forEach { option ->
+                            FilterChip(kind == option, { if (kind != option) { kind = option; selectedCategory = null } },
+                                { Text(option.label, color = if (option == Kind.INCOME) IncomeColor else ExpenseColor) })
                         }
                     }
                     Box {
