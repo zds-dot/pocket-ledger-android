@@ -14,7 +14,12 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
 import android.provider.Settings
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
 import androidx.core.app.ServiceCompat
@@ -31,6 +36,7 @@ class ScreenLedgerService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val windows by lazy { getSystemService(WindowManager::class.java) }
+    private val dotPrefs by lazy { getSharedPreferences("capture-dot", MODE_PRIVATE) }
     private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -255,10 +261,11 @@ class ScreenLedgerService : Service() {
         val context = this@ScreenLedgerService
         addView(FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-            contentDescription = "识屏记账，长按关闭"
+            contentDescription = "识屏记账，长按拖动"
             isClickable = true
             setOnClickListener { requestFrame() }
-            setOnLongClickListener { stopSelf(); true }
+            setOnLongClickListener { showDotOptions(); true }
+            addDotDrag(this)
             addView(android.view.View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -267,6 +274,89 @@ class ScreenLedgerService : Service() {
                 }
                 elevation = dp(4).toFloat()
             }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        })
+    }
+
+    private fun addDotDrag(dot: FrameLayout) {
+        val threshold = ViewConfiguration.get(this).scaledTouchSlop
+        var dragging = false
+        var moved = false
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(event: MotionEvent): Boolean {
+                dragging = false
+                moved = false
+                touchX = event.rawX
+                touchY = event.rawY
+                val params = overlay?.layoutParams as? WindowManager.LayoutParams ?: return false
+                startX = params.x
+                startY = params.y
+                return true
+            }
+
+            override fun onSingleTapUp(event: MotionEvent): Boolean = dot.performClick()
+
+            override fun onLongPress(event: MotionEvent) {
+                dragging = true
+                dot.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        })
+
+        dot.setOnTouchListener { _, event ->
+            gestures.onTouchEvent(event)
+            if (dragging && event.actionMasked == MotionEvent.ACTION_MOVE) {
+                val deltaX = event.rawX - touchX
+                val deltaY = event.rawY - touchY
+                if (moved || kotlin.math.hypot(deltaX, deltaY) > threshold) {
+                    moved = true
+                    val root = overlay
+                    val params = root?.layoutParams as? WindowManager.LayoutParams
+                    if (root != null && params != null) {
+                        val (maxX, maxY) = dotTravel()
+                        params.x = (startX + deltaX.roundToInt()).coerceIn(0, maxX)
+                        params.y = (startY + deltaY.roundToInt()).coerceIn(0, maxY)
+                        windows.updateViewLayout(root, params)
+                    }
+                }
+            }
+            if (dragging && (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)) {
+                dragging = false
+                if (moved) rememberDotPosition() else if (event.actionMasked == MotionEvent.ACTION_UP) showDotOptions()
+            }
+            true
+        }
+    }
+
+    private fun dotTravel(): Pair<Int, Int> {
+        val size = dp(52)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val metrics = windows.maximumWindowMetrics
+            val bars = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            return (metrics.bounds.width() - bars.left - bars.right - size).coerceAtLeast(0) to
+                (metrics.bounds.height() - bars.top - bars.bottom - size).coerceAtLeast(0)
+        }
+        val metrics = resources.displayMetrics
+        return (metrics.widthPixels - size).coerceAtLeast(0) to (metrics.heightPixels - size).coerceAtLeast(0)
+    }
+
+    private fun rememberDotPosition() {
+        val params = overlay?.layoutParams as? WindowManager.LayoutParams ?: return
+        val (maxX, maxY) = dotTravel()
+        dotPrefs.edit()
+            .putFloat("x", params.x.toFloat() / maxX.coerceAtLeast(1))
+            .putFloat("y", params.y.toFloat() / maxY.coerceAtLeast(1))
+            .apply()
+    }
+
+    private fun showDotOptions() = panel(true) {
+        addView(LinearLayout(this@ScreenLedgerService).apply {
+            addView(action("返回红点", ::showButton))
+            addView(action("关闭悬浮") { stopSelf() })
         })
     }
 
@@ -371,9 +461,16 @@ class ScreenLedgerService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = position
-            x = dp(12)
-            if (position and Gravity.VERTICAL_GRAVITY_MASK == Gravity.BOTTOM) y = dp(24)
+            if (vertical) {
+                gravity = position
+                x = dp(12)
+                if (position and Gravity.VERTICAL_GRAVITY_MASK == Gravity.BOTTOM) y = dp(24)
+            } else {
+                val (maxX, maxY) = dotTravel()
+                gravity = Gravity.TOP or Gravity.LEFT
+                x = if (dotPrefs.contains("x")) (dotPrefs.getFloat("x", 1f) * maxX).roundToInt() else (maxX - dp(12)).coerceAtLeast(0)
+                y = (dotPrefs.getFloat("y", 0.5f) * maxY).roundToInt()
+            }
         }
         try {
             windows.addView(view, params)
