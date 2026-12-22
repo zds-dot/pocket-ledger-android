@@ -20,7 +20,7 @@ class PaymentSmoke {
         check(BillImportKt.parseBill(ali.getBytes(Charset.forName("GB18030"))).getRows().get(0).getKind() == Kind.INCOME, "Alipay legacy encoding");
         var today = java.time.LocalDate.of(2026, 12, 22);
         ScreenDraft fromScreen = ScreenLedgerRulesKt.recognizeScreen("微信转账\n对方已收款\n¥ 1.00\n转账时间 2026年12月21日", today);
-        check(fromScreen != null && fromScreen.getEntry().getCents() == 100 && fromScreen.getEntry().getKind() == Kind.TRANSFER
+        check(fromScreen != null && fromScreen.getEntry().getCents() == 100 && fromScreen.getEntry().getKind() == Kind.TRANSFER && fromScreen.getFlow() == ScreenFlow.PAY
             && fromScreen.getEntry().getDate().equals("2026-12-21"), "recognize transfer on screen");
         ScreenDraft payment = ScreenLedgerRulesKt.recognizeScreen("支付宝\n支付成功\n12.30\n交易号 2026122208", today);
         check(payment != null && payment.getEntry().getId().equals(BillImportKt.paymentId("com.eg.android.AlipayGphone",
@@ -32,22 +32,22 @@ class PaymentSmoke {
             "微信支付\n支付成功\n¥28.80\n实付金额\n¥28.80\n订单金额 ¥30.00\n优惠 ¥1.20\n商品说明 红烧牛肉面\n商户全称\n邻里食堂\n支付时间 2026-12-20 13:42:18\n付款方式 某银行储蓄卡",
             today);
         check(detail != null && detail.getEntry().getCents() == 2880 && detail.getEntry().getTitle().equals("微信支付 · 红烧牛肉面"), "prefer actual amount and product");
-        check(detail.getMerchant().equals("邻里食堂") && detail.getPaymentChannel().equals("微信支付")
-            && detail.getFundingMethod().equals("某银行储蓄卡") && detail.getTransactionTime().equals("2026-12-20 13:42:18"), "merchant, channel, method and time");
+        check(detail.getPlatform().equals("微信支付") && detail.getFlow() == ScreenFlow.PAY
+            && detail.getTransactionTime().equals("2026-12-20 13:42:18"), "review fields match the requested format");
         ScreenDraft meituan = ScreenLedgerRulesKt.recognizeScreen(
             "美团外卖\n订单详情\n订单状态 已完成\n香菇滑鸡饭 ×1\n柠檬茶 ×1\n配送费 ¥4\n商品总价 ¥25\n平台优惠 ¥7\n合计实付 ￥22.00\n下单时间 2026-12-22 12:18:00",
             today);
         check(meituan != null && meituan.getEntry().getCents() == 2200 && meituan.getEntry().getKind() == Kind.EXPENSE
-            && meituan.getProduct().equals("香菇滑鸡饭、柠檬茶") && meituan.getOrderPlatform().equals("美团"), "Meituan order and product lines");
+            && meituan.getProduct().equals("香菇滑鸡饭、柠檬茶") && meituan.getPlatform().equals("美团"), "Meituan order and product lines");
         ScreenDraft goods = ScreenLedgerRulesKt.recognizeScreen(
             "支付宝\n账单详情\n交易状态交易成功\n货物名称双肩背包\n付款方式 余额宝\n实际付款 ￥１２９．００",
             today);
         check(goods != null && goods.getEntry().getCents() == 12900 && goods.getProduct().equals("双肩背包"), "Alipay OCR normalization and attached labels");
         ScreenDraft income = ScreenLedgerRulesKt.recognizeScreen("微信支付\n账单详情\n当前状态 交易成功\n+¥30.00\n服务名称 配送服务", today);
-        check(income != null && income.getEntry().getKind() == Kind.INCOME && income.getProduct().equals("配送服务"),
+        check(income != null && income.getEntry().getKind() == Kind.INCOME && income.getFlow() == ScreenFlow.RECEIVE && income.getProduct().equals("配送服务"),
             "WeChat signed income with generic completed status");
         ScreenDraft refund = ScreenLedgerRulesKt.recognizeScreen("退款详情\n退款状态 退款成功\n原价 ¥59.00\n退款金额 5.00\n商品说明 咖啡券", today);
-        check(refund != null && refund.getEntry().getKind() == Kind.REFUND && refund.getEntry().getCents() == 500,
+        check(refund != null && refund.getEntry().getKind() == Kind.REFUND && refund.getFlow() == ScreenFlow.RECEIVE && refund.getEntry().getCents() == 500,
             "Refund priority over original amount");
         check(ScreenLedgerRulesKt.readScreen("支付成功\n商品说明 小票", today) instanceof ScreenRead.Uncertain, "missing amount reason");
         check(ScreenLedgerRulesKt.recognizeScreen("美团\n待支付\n实付 ¥1.00", today) == null, "unpaid order excluded");
@@ -56,8 +56,9 @@ class PaymentSmoke {
             today);
         check(plainTitle != null && plainTitle.getProduct().equals("老相机") &&
             plainTitle.getEntry().getTitle().equals("美团 · 老相机"), "unlabeled order title keeps order platform");
-        check(plainTitle.getPaymentChannel().equals("支付宝"), "payment channel remains separate");
-        check(plainTitle.confirmed("美团", "胶卷老相机").getTitle().equals("美团 · 胶卷老相机"), "corrected entry title");
+        check(plainTitle.getPlatform().equals("美团"), "identified platform is shown in review");
+        check(plainTitle.getEntry().getCategory().isEmpty()
+            && plainTitle.confirmed("购物").getCategory().equals("购物"), "category is set only by user confirmation");
         ScreenDraft inlineTitle = ScreenLedgerRulesKt.recognizeScreen("美团•老相机\n订单状态 已完成\n合计实付 ¥22.00", today);
         check(inlineTitle != null && inlineTitle.getEntry().getTitle().equals("美团 · 老相机"), "inline platform and title");
         ScreenDraft noProduct = ScreenLedgerRulesKt.recognizeScreen("美团\n订单详情\n商户名称 老相机商店\n订单状态 已完成\n合计实付 ¥22.00", today);

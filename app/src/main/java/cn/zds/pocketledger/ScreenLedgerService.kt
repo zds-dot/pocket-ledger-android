@@ -200,12 +200,12 @@ class ScreenLedgerService : Service() {
                         val original = readScreen(task.result.text, today)
                         if (grouped is ScreenRead.Ready && original is ScreenRead.Ready &&
                             (grouped.draft.entry.cents != original.draft.entry.cents ||
-                                grouped.draft.entry.kind != original.draft.entry.kind)
+                                grouped.draft.entry.kind != original.draft.entry.kind || grouped.draft.flow != original.draft.flow)
                         ) {
                             showCaptureError("金额或收支方向有冲突，暂不入账。请打开完整交易详情。")
                         } else {
                             val ready = listOfNotNull((grouped as? ScreenRead.Ready)?.draft, (original as? ScreenRead.Ready)?.draft)
-                                .maxByOrNull { (if (it.product != null) 8 else 0) + listOfNotNull(it.orderPlatform, it.merchant, it.transactionTime, it.paymentChannel, it.fundingMethod).size }
+                                .maxByOrNull { (if (it.product != null) 8 else 0) + listOfNotNull(it.platform, it.transactionTime).size }
                             if (ready != null) showReview(ready)
                             else showCaptureError((grouped as ScreenRead.Uncertain).reason)
                         }
@@ -288,63 +288,40 @@ class ScreenLedgerService : Service() {
         }.ifBlank { text.text }
     }
 
-    private fun showReview(draft: ScreenDraft) = panel(true, editable = true) {
+    private fun showReview(draft: ScreenDraft) = panel(true) {
         val entry = draft.entry
         val context = this@ScreenLedgerService
-        val details = listOf(
-            "${entry.kind.label}  ${money(entry.cents)}",
-            draft.merchant?.let { "商户  $it" },
-            "交易时间  ${draft.transactionTime ?: "未识别（记到 ${entry.date}）"}",
-            draft.paymentChannel?.let { "支付渠道  $it" },
-            draft.fundingMethod?.let { "付款方式  $it" }
+        val labels = listOf(
+            "${draft.flow.label}  ${money(entry.cents)}",
+            "平台  ${draft.platform ?: "未识别"}",
+            "商品或服务  ${draft.product ?: "未识别"}",
+            "交易时间  ${draft.transactionTime ?: "未识别 · 记账日 ${entry.date}"}"
         )
         addView(TextView(context).apply {
-            text = details.filterNotNull().joinToString("\n")
+            text = labels.joinToString("\n")
             textSize = 16f
             maxWidth = dp(300)
             setTextColor(0xff17263a.toInt())
             setPadding(dp(10), dp(8), dp(10), dp(4))
         })
-        val platform = EditText(context).apply {
-            hint = "平台"
-            contentDescription = "平台"
-            setSingleLine()
-            setText(draft.orderPlatform ?: draft.paymentChannel.orEmpty())
+        val categoryKind = when {
+            entry.kind == Kind.REFUND -> Kind.EXPENSE
+            draft.flow == ScreenFlow.RECEIVE -> Kind.INCOME
+            else -> Kind.EXPENSE
         }
-        val subject = EditText(context).apply {
-            hint = "商品或服务"
-            contentDescription = "商品或服务"
-            setSingleLine()
-            setText(draft.product ?: when (entry.kind) {
-                Kind.TRANSFER, Kind.INCOME -> entry.kind.label
-                else -> ""
-            })
+        val categoryNames = CategoryBook(applicationContext).list(categoryKind)
+        var selection: String? = null
+        val options = ScrollView(context).apply { visibility = android.view.View.GONE }
+        val categoryButton = action("分类 · 请选择") {
+            options.visibility = if (options.visibility == android.view.View.VISIBLE) android.view.View.GONE else android.view.View.VISIBLE
         }
-        val fields = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(platform, LinearLayout.LayoutParams(dp(96), -2))
-            addView(TextView(context).apply { text = " · "; textSize = 18f })
-            addView(subject, LinearLayout.LayoutParams(dp(164), -2))
-        }
-        addView(fields)
         val buttons = LinearLayout(context)
         buttons.addView(action("取消", ::showButton))
-        buttons.addView(action("确认入账") {
-            val platformName = platform.text.toString().trim().take(40)
-            val subjectName = subject.text.toString().trim().take(100)
-            if (platformName.isBlank()) {
-                platform.error = "请补填平台"
-                return@action
-            }
-            if (subjectName.isBlank()) {
-                subject.error = "请补填商品或服务"
-                return@action
-            }
-            val row = draft.confirmed(platformName, subjectName)
-            val confirmed = row.copy(category = CategoryBook(applicationContext).suggest(subjectName, row.kind))
+        val save = action("确认入账") {
+            val category = selection ?: return@action
+            val confirmed = draft.confirmed(category)
             for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = false
-            platform.isEnabled = false
-            subject.isEnabled = false
+            categoryButton.isEnabled = false
             scope.launch {
                 try {
                     val stored = withContext(Dispatchers.IO) {
@@ -354,18 +331,29 @@ class ScreenLedgerService : Service() {
                     if (display != null) showButton()
                 } catch (_: android.database.SQLException) {
                     for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = true
-                    platform.isEnabled = true
-                    subject.isEnabled = true
+                    categoryButton.isEnabled = true
                     toast("保存失败，请重试。")
                 }
             }
+        }.apply { isEnabled = false }
+        options.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            categoryNames.forEach { category ->
+                addView(action(category) {
+                    selection = category
+                    categoryButton.text = "分类 · $category"
+                    options.visibility = android.view.View.GONE
+                    save.isEnabled = true
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
         })
+        addView(categoryButton, LinearLayout.LayoutParams(-1, -2))
+        addView(options, LinearLayout.LayoutParams(-1, dp(160)))
+        buttons.addView(save)
         addView(buttons)
     }
 
-    private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL,
-        editable: Boolean = false, content: LinearLayout.() -> Unit
-    ) {
+    private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL, content: LinearLayout.() -> Unit) {
         if (display == null || !Settings.canDrawOverlays(this)) { stopSelf(); return }
         clearOverlay()
         val view = LinearLayout(this).apply {
@@ -376,19 +364,13 @@ class ScreenLedgerService : Service() {
                 setStroke(dp(1), 0xff9ab2cf.toInt())
             }
             if (vertical) setPadding(dp(4), dp(3), dp(4), dp(3))
-            if (editable) {
-                isFocusableInTouchMode = true
-                descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
-                requestFocus()
-            }
             content()
         }
         val params = WindowManager.LayoutParams(
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            if (editable) WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            if (editable) softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
             gravity = position
             x = dp(12)
             if (position and Gravity.VERTICAL_GRAVITY_MASK == Gravity.BOTTOM) y = dp(24)

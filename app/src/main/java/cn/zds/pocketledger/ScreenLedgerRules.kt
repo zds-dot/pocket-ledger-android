@@ -7,26 +7,16 @@ import java.time.LocalTime
 internal const val WECHAT = "com.tencent.mm"
 internal const val ALIPAY = "com.eg.android.AlipayGphone"
 
+internal enum class ScreenFlow(val label: String) { RECEIVE("收款"), PAY("付款") }
+
 internal data class ScreenDraft(
     val entry: Entry,
+    val flow: ScreenFlow,
+    val platform: String?,
     val product: String?,
-    val merchant: String?,
-    val paymentChannel: String?,
-    val fundingMethod: String?,
-    val transactionTime: String?,
-    val orderPlatform: String?
+    val transactionTime: String?
 ) {
-    fun confirmed(platform: String, subject: String): Entry {
-        val updatedNote = listOfNotNull(
-            merchant?.let { "商户 $it" },
-            platform.takeUnless { it == paymentChannel }?.let { "订单平台 $it" },
-            paymentChannel?.let { "支付渠道 $it" },
-            fundingMethod?.let { "支付方式 $it" },
-            transactionTime?.let { "交易时间 $it" }
-        ).joinToString(" · ").ifEmpty { "识屏确认入账" }
-        return entry.copy(title = screenTitle(platform, subject, entry.kind),
-            category = category(subject, entry.kind), note = updatedNote)
-    }
+    fun confirmed(category: String): Entry = entry.copy(category = category)
 }
 
 internal sealed interface ScreenRead {
@@ -56,7 +46,7 @@ private val statusLabels = listOf("交易状态", "支付状态", "当前状态"
 private val payLabels = listOf("实付金额", "实付", "实际支付", "实际付款", "支付金额", "付款金额", "实付款", "实付款项", "合计实付")
 private val incomeLabels = listOf("实收金额", "实收", "到账金额", "收款金额", "实际到账")
 private val refundLabels = listOf("退款金额", "实退金额", "退款到账金额")
-private val transferLabels = listOf("转账金额", "转出金额", "实转金额")
+private val transferLabels = listOf("转账金额", "转出金额", "转入金额", "实转金额")
 private val genericAmountLabels = listOf("交易金额", "金额")
 private val excludedLabels = listOf("订单金额", "订单原价", "商品金额", "商品总价", "原价", "小计", "合计", "优惠", "平台优惠", "红包",
     "服务费", "配送费", "打包费", "手续费", "余额", "商户订单号", "订单编号")
@@ -232,12 +222,28 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     if (kind == Kind.REFUND && primary.isEmpty() && paid.isNotEmpty()) {
         return ScreenRead.Uncertain("订单已退款，但页面只显示原支付金额。请打开退款详情。")
     }
-    val amounts = primary.ifEmpty { fields.labeledAmounts(genericAmountLabels) }.ifEmpty { fallback }.map(SourcedAmount::cents).distinct()
+    val candidates = primary.ifEmpty { fields.labeledAmounts(genericAmountLabels) }.ifEmpty { fallback }
+    val amounts = candidates.map(SourcedAmount::cents).distinct()
     val amount = amounts.singleOrNull() ?: return ScreenRead.Uncertain(
         if (amounts.isEmpty()) "已识别为${kind.label}，但没找到金额。请让实付、实收或转账金额完整显示。"
         else "读到了多个候选金额，无法确认哪一个应入账。请打开有「实付／实收金额」的详情。"
     )
 
+    val flow = when (kind) {
+        Kind.EXPENSE -> ScreenFlow.PAY
+        Kind.INCOME, Kind.REFUND -> ScreenFlow.RECEIVE
+        Kind.TRANSFER -> {
+            val direction = (candidates + fallback).filter { it.cents == amount }
+                .mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
+            when {
+                direction == Kind.INCOME || has(listOf("收到转账", "转入成功", "我已收款")) -> ScreenFlow.RECEIVE
+                direction == Kind.EXPENSE || has(listOf("对方已收款", "转出成功")) ||
+                    fields.labeledAmounts(listOf("转出金额")).isNotEmpty() -> ScreenFlow.PAY
+                fields.labeledAmounts(listOf("转入金额")).isNotEmpty() -> ScreenFlow.RECEIVE
+                else -> return ScreenRead.Uncertain("识别到了转账金额，但没分清是收款还是付款。请显示交易方向或对方收款状态。")
+            }
+        }
+    }
     val institution = fields.one(channelLabels)
     val method = fields.one(methodLabels)
     val combined = (listOfNotNull(institution, method) + compact).joinToString("|")
@@ -268,15 +274,15 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val date = parsed.map { it.first }.distinct().singleOrNull()
     val timestamp = parsed.filter { it.first == date }.mapNotNull { it.second }.distinct().singleOrNull()
     val transactionTime = date?.let { if (timestamp == null) it.toString() else "$it $timestamp" }
-    val title = screenTitle(orderPlatform ?: paymentChannel, product, kind)
-    val note = listOfNotNull(
-        merchant?.takeUnless { it == title }?.let { "商户 $it" }, orderPlatform?.let { "订单平台 $it" },
-        paymentChannel?.let { "支付渠道 $it" }, method?.let { "支付方式 $it" },
-        transactionTime?.let { "交易时间 $it" }
-    ).joinToString(" · ").ifEmpty { "识屏确认入账" }
-    val entry = Entry(title = title, cents = amount, kind = kind, category = category(product ?: merchant ?: title, kind),
-        date = (date ?: today).toString(), note = note)
+    val platform = orderPlatform ?: paymentChannel
+    val title = screenTitle(platform, product, kind)
+    val entry = Entry(title = title, cents = amount, kind = kind, category = "",
+        date = (date ?: today).toString(),
+        note = listOfNotNull(
+            transactionTime?.let { "交易时间 $it" },
+            flow.label.takeIf { kind == Kind.TRANSFER }
+        ).joinToString(" · "))
     val ref = fields.one(refLabels)?.filterNot(Char::isWhitespace)?.takeIf { it.matches(Regex("[0-9A-Za-z_-]{8,64}")) }
     val unique = if (channel != null && ref != null) entry.copy(id = paymentId(channel, kind, ref)) else entry
-    return ScreenRead.Ready(ScreenDraft(unique, product, merchant, paymentChannel, method, transactionTime, orderPlatform))
+    return ScreenRead.Ready(ScreenDraft(unique, flow, platform, product, transactionTime))
 }
