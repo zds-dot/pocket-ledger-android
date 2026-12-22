@@ -30,6 +30,12 @@ class LedgerSmoke {
         LedgerPeriod day = new LedgerPeriod(2024, 2, 29);
         check(day.matches("2024-02-29") && !day.matches("2024-02-28"), "single day scope");
         check(day.withYear(2025).getDay() == 28 && day.withMonth(0).getDay() == 0, "shorter or all month bounds");
+        List<String> defaults = List.of("餐饮", "交通", "购物", "其他");
+        List<String> changed = CategoryOrderKt.moveCategory(defaults, "餐饮", 2);
+        check(changed.equals(List.of("交通", "购物", "餐饮", "其他")), "move category down");
+        check(CategoryOrderKt.moveCategory(changed, "餐饮", 0).equals(defaults), "move category up");
+        check(CategoryOrderKt.orderedCategories(List.of("餐饮", "购物", "宠物", "其他"), changed)
+            .equals(List.of("购物", "餐饮", "其他", "宠物")), "preserve order with deleted and new categories");
         System.out.println("Ledger smoke tests passed");
     }
 }

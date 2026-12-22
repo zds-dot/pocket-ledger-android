@@ -132,6 +132,11 @@ internal fun screenTitle(platform: String?, subject: String?, kind: Kind): Strin
     }
 }
 
+private fun usableSubject(raw: String): String? {
+    val name = raw.trim().trimStart('|', '丨', '·', '•', ':', ' ').trim()
+    if (name.isBlank() || labelOf(name) != null || name in pageHeaders || name in detailHeaders) return null
+    return name
+}
 private data class PlatformMatch(val name: String, val lineIndex: Int, val alias: String)
 
 private fun findPlatform(lines: List<String>): PlatformMatch? {
@@ -150,7 +155,7 @@ private fun findPlatform(lines: List<String>): PlatformMatch? {
 private fun productFromLayout(lines: List<String>, platform: PlatformMatch?, detail: Boolean, merchant: String?): List<String> {
     if (!detail && platform == null) return emptyList()
     fun possible(raw: String): String? {
-        val value = namedQuantity.matchEntire(raw)?.groupValues?.get(1)?.trim() ?: raw.trim()
+        val value = usableSubject(namedQuantity.matchEntire(raw)?.groupValues?.get(1) ?: raw) ?: return null
         return value.takeIf {
             it.length in 2..65 && it.any { ch -> ch in '\u3400'..'\u9fff' || ch.isLetter() } &&
                 it != merchant && labelOf(it) == null && it !in pageHeaders && it !in detailHeaders &&
@@ -245,7 +250,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     }
     val paymentChannel = institution ?: when (channel) { WECHAT -> "微信支付"; ALIPAY -> "支付宝"; else -> null }
     val merchant = fields.one(merchantLabels)
-    val product = fields.values(goodsLabels).filterNot { it == merchant || it in detailHeaders || it in pageHeaders }
+    val product = fields.values(goodsLabels).mapNotNull(::usableSubject).filterNot { it == merchant }
         .ifEmpty { productFromLayout(lines, platformMatch, detail, merchant) }
         .distinct().take(4).joinToString("、").take(100).ifBlank { null }
     val times = fields.values(payTimeLabels).ifEmpty { fields.values(generalTimeLabels) }.ifEmpty { lines }

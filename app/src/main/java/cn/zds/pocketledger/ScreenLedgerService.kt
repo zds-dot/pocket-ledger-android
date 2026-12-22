@@ -340,7 +340,8 @@ class ScreenLedgerService : Service() {
                 subject.error = "请补填商品或服务"
                 return@action
             }
-            val confirmed = draft.confirmed(platformName, subjectName)
+            val row = draft.confirmed(platformName, subjectName)
+            val confirmed = row.copy(category = CategoryBook(applicationContext).suggest(subjectName, row.kind))
             for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = false
             platform.isEnabled = false
             subject.isEnabled = false

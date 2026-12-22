@@ -62,6 +62,8 @@ class PaymentSmoke {
         check(inlineTitle != null && inlineTitle.getEntry().getTitle().equals("美团 · 老相机"), "inline platform and title");
         ScreenDraft noProduct = ScreenLedgerRulesKt.recognizeScreen("美团\n订单详情\n商户名称 老相机商店\n订单状态 已完成\n合计实付 ¥22.00", today);
         check(noProduct != null && noProduct.getProduct() == null, "merchant name is not guessed as product");
+        ScreenDraft strayStatus = ScreenLedgerRulesKt.recognizeScreen("美团\n订单详情\n商品说明 |当前状态\n订单状态 已完成\n实付 ¥10.74", today);
+        check(strayStatus != null && strayStatus.getProduct() == null, "UI status label never becomes the item name");
         System.out.println("Payment smoke tests passed");
     }
 }

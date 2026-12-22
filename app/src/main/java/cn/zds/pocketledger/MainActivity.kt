@@ -136,7 +136,9 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         }
                         val groups = periodEntries.filter { it.kind == Kind.EXPENSE || it.kind == Kind.REFUND }
                             .groupBy(Entry::category).mapValues { totals(it.value).expense }
-                            .entries.sortedByDescending { it.value }
+                            .entries.sortedWith(compareBy { item ->
+                                categoryBook.list(Kind.EXPENSE).indexOf(item.key).takeIf { it >= 0 } ?: Int.MAX_VALUE
+                            })
                         if (groups.isEmpty()) item { Text("该时段暂无支出。") } else item { ExpensePie(groups) }
                         items(groups, key = { "category:" + it.key }) { group ->
                             Card(onClick = { selectedCategory = group.key; filter = null; expanded = false }, modifier = Modifier.fillMaxWidth()) {
@@ -159,23 +161,16 @@ private fun LedgerScreen(model: LedgerViewModel) {
                                 filter == null || filter == entry.kind ||
                                     (filter == Kind.EXPENSE && entry.kind == Kind.REFUND)
                             }.map(Entry::category)
-                            val options = (searchKinds.flatMap(categoryBook::list) + used).distinct()
                             var categorySearch by remember { mutableStateOf(false) }
                             Box {
                                 OutlinedButton(onClick = { categorySearch = true }, modifier = Modifier.widthIn(max = 144.dp)) {
                                     Text(selectedCategory ?: "分类", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
-                                DropdownMenu(categorySearch, { categorySearch = false }) {
-                                    DropdownMenuItem({ Text("全部分类") }, onClick = {
-                                        selectedCategory = null
-                                        categorySearch = false
-                                    })
-                                    options.forEach { option ->
-                                        DropdownMenuItem({ Text(option) }, onClick = {
-                                            selectedCategory = option
-                                            categorySearch = false
-                                        })
-                                    }
+                                CategorySearchMenu(categoryBook, searchKinds, used, selectedCategory, categorySearch, {
+                                    categorySearch = false
+                                }) { choice ->
+                                    selectedCategory = choice
+                                    categorySearch = false
                                 }
                             }
                         }
@@ -199,7 +194,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.9", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.10", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -356,9 +351,10 @@ private fun EntryDialog(
                         }
                     }
                     Box {
-                        OutlinedButton({ categoryMenu = true }) { Text("分类　" + (selectedCategory ?: book.suggest(title, kind))) }
-                        DropdownMenu(categoryMenu, { categoryMenu = false }) {
-                            book.list(kind).forEach { option -> DropdownMenuItem({ Text(option) }, { selectedCategory = option; categoryMenu = false }) }
+                        val suggested = book.suggest(title, kind)
+                        OutlinedButton({ categoryMenu = true }) { Text("分类　" + (selectedCategory ?: suggested)) }
+                        CategoryPicker(book, kind, suggested, selectedCategory, categoryMenu, { categoryMenu = false }) {
+                            selectedCategory = it
                         }
                     }
                     OutlinedTextField(date, { date = it }, label = { Text("日期（YYYY-MM-DD）") }, singleLine = true)
