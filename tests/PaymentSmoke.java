@@ -33,6 +33,16 @@ class PaymentSmoke {
             "chat", 1797897600000L) == null, "friend chat alone not booked");
         check(PaymentNoticeListenerKt.noticeEntry("com.eg.android.AlipayGphone", "转账成功", "¥1.00 已退回",
             "returned", 1797897600000L) == null, "returned transfer not booked as completed");
+        var today = java.time.LocalDate.of(2026, 12, 22);
+        Entry fromScreen = ScreenLedgerRulesKt.recognizeScreen("微信转账\n对方已收款\n¥ 1.00\n转账时间 2026年12月21日", today);
+        check(fromScreen != null && fromScreen.getCents() == 100 && fromScreen.getKind() == Kind.TRANSFER
+            && fromScreen.getDate().equals("2026-12-21"), "recognize transfer on screen");
+        Entry payment = ScreenLedgerRulesKt.recognizeScreen("支付宝\n支付成功\n12.30\n交易号 2026122208", today);
+        check(payment != null && payment.getId().equals(BillImportKt.paymentId("com.eg.android.AlipayGphone",
+            Kind.EXPENSE, "2026122208")), "cross-source OCR dedup");
+        check(ScreenLedgerRulesKt.recognizeScreen("转账详情\n待收款\n¥1.00", today) == null, "reject pending screen");
+        check(ScreenLedgerRulesKt.recognizeScreen("支付成功\n¥1.00\n¥2.00", today) == null, "reject multiple screen amounts");
+        check(ScreenLedgerRulesKt.recognizeScreen("聊天记录\n¥1.00", today) == null, "reject amount without state");
         System.out.println("Payment smoke tests passed");
     }
 }

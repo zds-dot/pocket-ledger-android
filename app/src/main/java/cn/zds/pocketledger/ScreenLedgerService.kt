@@ -1,0 +1,278 @@
+package cn.zds.pocketledger
+
+import android.app.*
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.*
+import android.provider.Settings
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.*
+import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import kotlinx.coroutines.*
+import java.nio.ByteBuffer
+import java.time.LocalDate
+import kotlin.math.roundToInt
+
+class ScreenLedgerService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val windows by lazy { getSystemService(WindowManager::class.java) }
+    private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var overlay: LinearLayout? = null
+    private var processing = false
+    private var width = 1
+    private var height = 1
+    private var density = 1
+    private val expires = Runnable { stopSelf() }
+    private val timedOut = Runnable { finishFrame(null) }
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() { stopSelf() }
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            val changed = dimensions(width, height)
+            if (changed && reader != null) finishFrame(null)
+            display?.resize(this@ScreenLedgerService.width, this@ScreenLedgerService.height, density)
+        }
+    }
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "stop") {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (projection != null) return START_NOT_STICKY
+        val result = intent?.let { IntentCompat.getParcelableExtra(it, "projection", Intent::class.java) }
+        if (result == null || !Settings.canDrawOverlays(this)) {
+            toast("请在青账设置中授权后启动。")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            ServiceCompat.startForeground(this, 42, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val capture = manager.getMediaProjection(Activity.RESULT_OK, result)
+            projection = capture
+            capture.registerCallback(projectionCallback, main)
+            val metrics = resources.displayMetrics
+            density = metrics.densityDpi
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bounds = windows.maximumWindowMetrics.bounds
+                dimensions(bounds.width(), bounds.height())
+            } else {
+                @Suppress("DEPRECATION")
+                val real = android.util.DisplayMetrics().also { windows.defaultDisplay.getRealMetrics(it) }
+                dimensions(real.widthPixels, real.heightPixels)
+            }
+            display = capture.createVirtualDisplay("青账单帧识别", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, main)
+            check(display != null)
+            showButton()
+            main.postDelayed(expires, 5 * 60_000L)
+        } catch (_: Exception) {
+            toast("无法启动识屏，请重新开启悬浮记账并授权。")
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun dimensions(w: Int, h: Int): Boolean {
+        val scale = minOf(1.0, 2000.0 / maxOf(w, h, 1))
+        val newWidth = (w * scale).roundToInt().coerceAtLeast(1)
+        val newHeight = (h * scale).roundToInt().coerceAtLeast(1)
+        val changed = width != newWidth || height != newHeight
+        width = newWidth
+        height = newHeight
+        return changed
+    }
+
+    private fun notification(): Notification {
+        val channel = "ledger-screen"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "青账悬浮记账", NotificationManager.IMPORTANCE_LOW)
+        )
+        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, channel)
+            .setContentTitle("青账悬浮记账运行中")
+            .setContentText("只在点「识屏记账」时抓取一帧")
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .addAction(Notification.Action.Builder(null, "结束", stop).build())
+            .setOngoing(true).build()
+    }
+
+    private fun requestFrame() {
+        if (processing || display == null) return
+        processing = true
+        clearOverlay()
+        main.postDelayed({
+            val target = display ?: return@postDelayed
+            try {
+                val source = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+                reader = source
+                source.setOnImageAvailableListener({ imageReader ->
+                    val bitmap = runCatching { imageReader.acquireLatestImage()?.use(::toBitmap) }.getOrNull()
+                    if (bitmap != null) finishFrame(bitmap)
+                }, main)
+                target.surface = source.surface
+                main.postDelayed(timedOut, 3500)
+            } catch (_: Exception) {
+                finishFrame(null)
+            }
+        }, 160)
+    }
+
+    private fun toBitmap(image: Image): Bitmap {
+        val plane = image.planes.single()
+        val lineSize = image.width * 4
+        val compact = ByteBuffer.allocateDirect(lineSize * image.height)
+        val row = ByteArray(lineSize)
+        for (y in 0 until image.height) {
+            plane.buffer.position(y * plane.rowStride)
+            plane.buffer.get(row)
+            compact.put(row)
+        }
+        compact.rewind()
+        return Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888).apply {
+            copyPixelsFromBuffer(compact)
+        }
+    }
+
+    private fun detachFrame() {
+        main.removeCallbacks(timedOut)
+        display?.surface = null
+        reader?.setOnImageAvailableListener(null, null)
+        reader?.close()
+        reader = null
+    }
+
+    private fun finishFrame(bitmap: Bitmap?) {
+        detachFrame()
+        if (bitmap == null) {
+            processing = false
+            toast("没有取得页面画面，请确认系统允许截屏。")
+            showButton()
+            return
+        }
+        val engine = recognizer ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+            .also { recognizer = it }
+        engine.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
+            bitmap.recycle()
+            if (display != null) {
+                processing = false
+                val entry = if (task.isSuccessful) recognizeScreen(task.result.text, LocalDate.now()) else null
+                if (entry == null) {
+                    toast("没有识别出唯一金额和交易状态，请打开交易详情重试。")
+                    showButton()
+                } else showReview(entry)
+            }
+        }
+    }
+
+    private fun showButton() = panel(false) {
+        addView(action("识屏记账", ::requestFrame))
+        addView(action("×") { stopSelf() }.apply { contentDescription = "关闭悬浮记账" })
+    }
+
+    private fun showReview(entry: Entry) = panel(true) {
+        addView(TextView(this@ScreenLedgerService).apply {
+            text = "${entry.title}  ${money(entry.cents)}\n${entry.date}"
+            textSize = 16f
+            setTextColor(0xff17263a.toInt())
+            setPadding(dp(10), dp(8), dp(10), dp(4))
+        })
+        val buttons = LinearLayout(this@ScreenLedgerService)
+        buttons.addView(action("取消", ::showButton))
+        val save = action("确认入账") {
+            buttons.isEnabled = false
+            for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = false
+            scope.launch {
+                try {
+                    val stored = withContext(Dispatchers.IO) {
+                        LedgerDb.open(applicationContext).entries().insertNew(listOf(entry)).single() != -1L
+                    }
+                    toast(if (stored) "已加入青账流水" else "这笔交易已经入账")
+                } catch (_: android.database.SQLException) {
+                    toast("保存失败，请重试。")
+                }
+                if (display != null) showButton()
+            }
+        }
+        buttons.addView(save)
+        addView(buttons)
+    }
+
+    private fun panel(vertical: Boolean, content: LinearLayout.() -> Unit) {
+        if (display == null || !Settings.canDrawOverlays(this)) { stopSelf(); return }
+        clearOverlay()
+        val view = LinearLayout(this).apply {
+            orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(0xfff4f8ff.toInt())
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), 0xff9ab2cf.toInt())
+            }
+            setPadding(dp(4), dp(3), dp(4), dp(3))
+            content()
+        }
+        val params = WindowManager.LayoutParams(
+            -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            x = dp(12)
+        }
+        try {
+            windows.addView(view, params)
+            overlay = view
+        } catch (_: SecurityException) {
+            stopSelf()
+        }
+    }
+
+    private fun action(label: String, click: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        minWidth = 0
+        setOnClickListener { click() }
+    }
+
+    private fun dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun clearOverlay() {
+        overlay?.let { windows.removeViewImmediate(it) }
+        overlay = null
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        clearOverlay()
+        detachFrame()
+        display?.release()
+        display = null
+        projection?.unregisterCallback(projectionCallback)
+        projection?.stop()
+        projection = null
+        recognizer?.close()
+        scope.cancel()
+        super.onDestroy()
+    }
+}

@@ -30,3 +30,9 @@ java '-Dfile.encoding=UTF-8' -cp "app/build/tmp/kotlin-classes/debug;$($stdlib.F
 
 - Gradle 调试包构建、LedgerSmoke 和 PaymentSmoke 本地通过。
 - 增加全年、整月、单日匹配以及闰日和月份切换边界测试。
+
+## 0.2.5
+
+- Gradle 调试包、LedgerSmoke 和 PaymentSmoke 通过，覆盖识屏结果中的转账、支付、金额歧义、待收款、单号去重和日期。
+- 调试包清单不包含 INTERNET 权限。
+- 真实支付页面的识别取决于系统共享范围和支付应用是否允许截图。需要授权后做真机验收。
