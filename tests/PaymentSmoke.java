@@ -65,6 +65,16 @@ class PaymentSmoke {
         check(noProduct != null && noProduct.getProduct() == null, "merchant name is not guessed as product");
         ScreenDraft strayStatus = ScreenLedgerRulesKt.recognizeScreen("美团\n订单详情\n商品说明 |当前状态\n订单状态 已完成\n实付 ¥10.74", today);
         check(strayStatus != null && strayStatus.getProduct() == null, "UI status label never becomes the item name");
+        ScreenDraft joinedLabels = ScreenLedgerRulesKt.recognizeScreen(
+            "美团\n订单状态 已完成\n商品微香机 门店:财富中心店 来源APP:美团\n实付 ¥10.74", today);
+        check(joinedLabels != null && "微香机".equals(joinedLabels.getProduct()), "short attached product label separates branch and app");
+        ScreenDraft splitLabels = ScreenLedgerRulesKt.recognizeScreen(
+            "美团\n订单状态 已完成\n商 品\n老乡鸡\n门店 财富中心店\n商家名称 老乡鸡\n实付 ¥10.74", today);
+        check(splitLabels != null && "老乡鸡".equals(splitLabels.getProduct()),
+            "explicit product can match brand; separated OCR label");
+        ScreenDraft aggregate = ScreenLedgerRulesKt.recognizeScreen(
+            "美团\n订单状态 已完成\n商品金额 ¥30.00\n商品名称: 老乡鸡\n实付 ¥10.74", today);
+        check(aggregate != null && "老乡鸡".equals(aggregate.getProduct()), "ignore product charge label");
         System.out.println("Payment smoke tests passed");
     }
 }

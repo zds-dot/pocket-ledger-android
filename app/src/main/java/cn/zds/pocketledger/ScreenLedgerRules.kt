@@ -35,9 +35,9 @@ private val exactAmount = Regex("^([+−-])?\\s*¥?\\s*($amountNumber)\\s*元?$"
 private val shownAmount = Regex("^([+−-])?\\s*(?:¥\\s*($amountNumber)|([0-9]+\\.[0-9]{2})|([0-9]+)\\s*元)\\s*元?$")
 private val dateTime = Regex("(?<![0-9])([0-9]{4})\\s*[-/.年]\\s*([0-9]{1,2})\\s*[-/.月]\\s*([0-9]{1,2})\\s*日?(?:\\s+([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?)?(?![0-9])")
 private val refLabels = listOf("微信支付单号", "交易订单号", "支付宝交易号", "转账单号", "交易单号", "交易号")
-private val goodsLabels = listOf("商品名称", "商品说明", "商品描述", "商品信息", "商品", "货物名称", "货物", "货品名称", "货品",
+private val goodsLabels = listOf("商品名称", "商品说明", "商品描述", "商品信息", "商品详情名称", "商品", "交易商品", "货物名称", "货物", "货品名称", "货品",
     "菜品名称", "菜品", "服务名称", "服务项目", "消费项目", "项目名称", "订单标题", "订单名称", "商品或服务", "消费内容", "项目内容", "货物信息", "购买商品", "购买项目", "费用项目", "商品全称")
-private val merchantLabels = listOf("商家名称", "商户全称", "商户简称", "商户名称", "交易对方", "收款方", "商户", "商家", "店铺名称")
+private val merchantLabels = listOf("商家名称", "商户全称", "商户简称", "商户名称", "交易对方", "收款方", "商户", "商家", "店铺名称", "门店名称", "门店")
 private val payTimeLabels = listOf("支付时间", "付款时间", "转账时间", "到账时间", "退款时间", "收款时间")
 private val generalTimeLabels = listOf("交易时间", "完成时间", "下单时间", "订单时间")
 private val channelLabels = listOf("支付机构", "支付渠道", "支付平台")
@@ -127,6 +127,27 @@ private fun usableSubject(raw: String): String? {
     if (name.isBlank() || labelOf(name) != null || name in pageHeaders || name in detailHeaders) return null
     return name
 }
+private val goodsKey = goodsLabels.sortedByDescending(String::length).joinToString("|") { label ->
+    label.map { Regex.escape(it.toString()) }.joinToString("\\s*")
+}
+private val explicitGoods = Regex("^(?:[|丨·•]\\s*)?(?:$goodsKey)\\s*[:：]?\\s*(.*)$")
+private val trailingField = Regex("\\s*(?:[|丨·•]\\s*)?(?:门店名称|门店|商家名称|商户名称|店铺名称|订单来源|来源APP|交易状态|订单状态|订单编号|交易单号|支付方式|付款方式)\\s*:", RegexOption.IGNORE_CASE)
+private val goodsAggregate = Regex("^商品\\s*(?:金额|总价|小计|分类|列表|管理|详情|明细|清单)")
+private val secondaryLabel = Regex("^(?:门店|店铺|商家|商户|来源\\s*APP)(?:\\s*[:：]|\\s+|$)", RegexOption.IGNORE_CASE)
+
+private fun explicitGoodsValues(lines: List<String>): List<String> = lines.mapIndexedNotNull { index, line ->
+    val match = explicitGoods.matchEntire(line) ?: return@mapIndexedNotNull null
+    if (goodsAggregate.containsMatchIn(line)) return@mapIndexedNotNull null
+    val value = match.groupValues[1].ifBlank {
+        lines.getOrNull(index + 1)?.takeUnless { labelOf(it) != null }.orEmpty()
+    }
+    val clean = value.substring(0, trailingField.find(value)?.range?.first ?: value.length).trim()
+    usableSubject(clean)?.takeUnless {
+        secondaryLabel.containsMatchIn(it) || goodsAggregate.containsMatchIn(it) ||
+            exactAmount.matches(it) || it in pageHeaders || it in detailHeaders
+    }
+}.distinct()
+
 private data class PlatformMatch(val name: String, val lineIndex: Int, val alias: String)
 
 private fun findPlatform(lines: List<String>): PlatformMatch? {
@@ -256,7 +277,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     }
     val paymentChannel = institution ?: when (channel) { WECHAT -> "微信支付"; ALIPAY -> "支付宝"; else -> null }
     val merchant = fields.one(merchantLabels)
-    val product = fields.values(goodsLabels).mapNotNull(::usableSubject).filterNot { it == merchant }
+    val product = explicitGoodsValues(lines)
         .ifEmpty { productFromLayout(lines, platformMatch, detail, merchant) }
         .distinct().take(4).joinToString("、").take(100).ifBlank { null }
     val times = fields.values(payTimeLabels).ifEmpty { fields.values(generalTimeLabels) }.ifEmpty { lines }
