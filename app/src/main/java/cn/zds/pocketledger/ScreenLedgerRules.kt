@@ -15,7 +15,19 @@ internal data class ScreenDraft(
     val fundingMethod: String?,
     val transactionTime: String?,
     val orderPlatform: String?
-)
+) {
+    fun confirmed(platform: String, subject: String): Entry {
+        val updatedNote = listOfNotNull(
+            merchant?.let { "商户 $it" },
+            platform.takeUnless { it == paymentChannel }?.let { "订单平台 $it" },
+            paymentChannel?.let { "支付渠道 $it" },
+            fundingMethod?.let { "支付方式 $it" },
+            transactionTime?.let { "交易时间 $it" }
+        ).joinToString(" · ").ifEmpty { "识屏确认入账" }
+        return entry.copy(title = screenTitle(platform, subject, entry.kind),
+            category = category(subject, entry.kind), note = updatedNote)
+    }
+}
 
 internal sealed interface ScreenRead {
     data class Ready(val draft: ScreenDraft) : ScreenRead
@@ -34,7 +46,7 @@ private val shownAmount = Regex("^([+−-])?\\s*(?:¥\\s*($amountNumber)|([0-9]+
 private val dateTime = Regex("(?<![0-9])([0-9]{4})\\s*[-/.年]\\s*([0-9]{1,2})\\s*[-/.月]\\s*([0-9]{1,2})\\s*日?(?:\\s+([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?)?(?![0-9])")
 private val refLabels = listOf("微信支付单号", "交易订单号", "支付宝交易号", "转账单号", "交易单号", "交易号")
 private val goodsLabels = listOf("商品名称", "商品说明", "商品描述", "商品信息", "商品", "货物名称", "货物", "货品名称", "货品",
-    "菜品名称", "菜品", "服务名称", "服务项目", "消费项目", "项目名称", "订单标题", "订单名称", "商品或服务", "消费内容")
+    "菜品名称", "菜品", "服务名称", "服务项目", "消费项目", "项目名称", "订单标题", "订单名称", "商品或服务", "消费内容", "项目内容", "货物信息", "购买商品", "购买项目", "费用项目", "商品全称")
 private val merchantLabels = listOf("商家名称", "商户全称", "商户简称", "商户名称", "交易对方", "收款方", "商户", "商家", "店铺名称")
 private val payTimeLabels = listOf("支付时间", "付款时间", "转账时间", "到账时间", "退款时间", "收款时间")
 private val generalTimeLabels = listOf("交易时间", "完成时间", "下单时间", "订单时间")
@@ -91,6 +103,83 @@ private class ScreenFields(private val lines: List<String>) {
     }
 }
 
+
+private val platformNames = linkedMapOf(
+    "美团" to listOf("美团外卖", "美团团购", "美团"),
+    "饿了么" to listOf("饿了么"),
+    "淘宝" to listOf("手机淘宝", "淘宝", "天猫"),
+    "京东" to listOf("京东到家", "京东"),
+    "拼多多" to listOf("拼多多"),
+    "抖音" to listOf("抖音商城", "抖音电商", "抖音"),
+    "滴滴" to listOf("滴滴出行", "滴滴"),
+    "铁路12306" to listOf("铁路12306", "中国铁路12306")
+)
+private val detailHeaders = setOf("商品明细", "商品清单", "订单商品", "货物明细", "服务明细",
+    "菜品明细", "菜品清单", "商品列表", "购买内容")
+private val pageHeaders = setOf("账单详情", "交易详情", "订单详情", "订单明细", "支付详情",
+    "转账详情", "退款详情", "订单信息", "订单状态", "展开详情", "更多", "完成", "返回", "查看订单", "联系客服")
+private val titleSeparator = Regex("^\\s*[·•・|:—–]\\s*")
+private val namedQuantity = Regex("^(.{2,55}?)\\s*(?:[×xX*]\\s*[0-9]{1,3})(?:\\s+.*)?$")
+private val uiAction = Regex("^(查看|联系|申请|退款|确认|返回|评价|再来|进入|点击|复制|展开|收起|配送|推荐|开具|问题|常见|订单号|订单编号|配送|送达).*$")
+
+internal fun screenTitle(platform: String?, subject: String?, kind: Kind): String {
+    val left = platform?.trim().orEmpty()
+    val right = subject?.trim().orEmpty()
+    return when {
+        left.isEmpty() -> right.ifEmpty { kind.label }
+        right.isEmpty() || right == left -> left
+        else -> "$left · $right"
+    }
+}
+
+private data class PlatformMatch(val name: String, val lineIndex: Int, val alias: String)
+
+private fun findPlatform(lines: List<String>): PlatformMatch? {
+    val matches = lines.flatMapIndexed { index, line ->
+        platformNames.mapNotNull { (name, aliases) ->
+            aliases.firstOrNull { alias ->
+                line == alias || line.startsWith("$alias ") || line.startsWith("$alias·") ||
+                    line.startsWith("$alias•") || line.startsWith("$alias:") ||
+                    line.startsWith("${alias}订单") || line.startsWith("${alias}交易")
+            }?.let { PlatformMatch(name, index, it) }
+        }
+    }
+    return matches.distinctBy(PlatformMatch::name).singleOrNull()
+}
+
+private fun productFromLayout(lines: List<String>, platform: PlatformMatch?, detail: Boolean, merchant: String?): List<String> {
+    if (!detail && platform == null) return emptyList()
+    fun possible(raw: String): String? {
+        val value = namedQuantity.matchEntire(raw)?.groupValues?.get(1)?.trim() ?: raw.trim()
+        return value.takeIf {
+            it.length in 2..65 && it.any { ch -> ch in '\u3400'..'\u9fff' || ch.isLetter() } &&
+                it != merchant && labelOf(it) == null && it !in pageHeaders && it !in detailHeaders &&
+                it !in refundStates + transferStates + incomeStates + paidStates + neutralStates + pendingStates &&
+                !uiAction.matches(it) && platformNames.values.none { aliases -> it in aliases } &&
+                it.none { ch -> ch == '¥' } && dateTime.find(it) == null
+        }
+    }
+
+    val inline = platform?.let { match ->
+        val remainder = lines[match.lineIndex].removePrefix(match.alias).trim()
+        if (remainder.isBlank()) null else possible(titleSeparator.replaceFirst(remainder, ""))
+    }
+    if (inline != null) return listOf(inline)
+    val quantityItems = lines.filter { namedQuantity.matches(it) }.mapNotNull(::possible)
+    if (quantityItems.isNotEmpty()) return quantityItems
+
+    val section = lines.indexOfFirst { it in detailHeaders }
+    if (section >= 0) lines.getOrNull(section + 1)?.let(::possible)?.let { return listOf(it) }
+
+    // Plain titles near a platform heading are often rendered without a field label.
+    // Require a payment/detail page and an adjacent order heading to avoid guessing from unrelated text.
+    if (platform != null && detail) {
+        val nearby = lines.drop(platform.lineIndex + 1).take(4)
+        val candidates = nearby.mapNotNull(::possible).distinct()
+        if (nearby.any { it in pageHeaders || it.startsWith("订单状态") } && candidates.size == 1) return candidates
+    }
+    return emptyList()
+}
 internal fun recognizeScreen(text: String, today: LocalDate): ScreenDraft? =
     (readScreen(text, today) as? ScreenRead.Ready)?.draft
 
@@ -108,10 +197,8 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     if (has(pendingStates) || explicitStatus.any { value -> pendingStates.any(value::contains) }) {
         return ScreenRead.Uncertain("页面显示交易待确认、失败或已退回，暂不生成流水。")
     }
-    val orderPlatform = when {
-        compact.any { it in listOf("美团", "美团外卖") || it.startsWith("美团订单") || it.startsWith("美团外卖订单") } -> "美团"
-        else -> null
-    }
+    val platformMatch = findPlatform(lines)
+    val orderPlatform = platformMatch?.name
     val detail = explicitStatus.isNotEmpty() || compact.any {
         it in listOf("账单详情", "交易详情", "订单详情", "订单明细", "支付详情", "转账详情", "退款详情")
     }
@@ -157,12 +244,10 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         else -> null
     }
     val paymentChannel = institution ?: when (channel) { WECHAT -> "微信支付"; ALIPAY -> "支付宝"; else -> null }
-    val product = fields.values(goodsLabels).ifEmpty {
-        if (detail || orderPlatform != null) lines.mapNotNull { line ->
-            Regex("^(.{2,55}?)\\s+(?:[×xX*]\\s*[0-9]{1,3})(?:\\s+.*)?$").matchEntire(line)?.groupValues?.get(1)
-        }.filter { labelOf(it) == null } else emptyList()
-    }.distinct().take(4).joinToString("、").take(100).ifBlank { null }
     val merchant = fields.one(merchantLabels)
+    val product = fields.values(goodsLabels).filterNot { it == merchant || it in detailHeaders || it in pageHeaders }
+        .ifEmpty { productFromLayout(lines, platformMatch, detail, merchant) }
+        .distinct().take(4).joinToString("、").take(100).ifBlank { null }
     val times = fields.values(payTimeLabels).ifEmpty { fields.values(generalTimeLabels) }.ifEmpty { lines }
     val matches = times.flatMap { dateTime.findAll(it).toList() }
     val parsed = matches.mapNotNull { match ->
@@ -178,13 +263,13 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val date = parsed.map { it.first }.distinct().singleOrNull()
     val timestamp = parsed.filter { it.first == date }.mapNotNull { it.second }.distinct().singleOrNull()
     val transactionTime = date?.let { if (timestamp == null) it.toString() else "$it $timestamp" }
-    val title = product ?: merchant ?: ((orderPlatform ?: paymentChannel).orEmpty() + kind.label)
+    val title = screenTitle(orderPlatform ?: paymentChannel, product, kind)
     val note = listOfNotNull(
         merchant?.takeUnless { it == title }?.let { "商户 $it" }, orderPlatform?.let { "订单平台 $it" },
         paymentChannel?.let { "支付渠道 $it" }, method?.let { "支付方式 $it" },
         transactionTime?.let { "交易时间 $it" }
     ).joinToString(" · ").ifEmpty { "识屏确认入账" }
-    val entry = Entry(title = title, cents = amount, kind = kind, category = category(title, kind),
+    val entry = Entry(title = title, cents = amount, kind = kind, category = category(product ?: merchant ?: title, kind),
         date = (date ?: today).toString(), note = note)
     val ref = fields.one(refLabels)?.filterNot(Char::isWhitespace)?.takeIf { it.matches(Regex("[0-9A-Za-z_-]{8,64}")) }
     val unique = if (channel != null && ref != null) entry.copy(id = paymentId(channel, kind, ref)) else entry

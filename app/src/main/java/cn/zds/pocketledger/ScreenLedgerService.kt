@@ -205,7 +205,7 @@ class ScreenLedgerService : Service() {
                             showCaptureError("金额或收支方向有冲突，暂不入账。请打开完整交易详情。")
                         } else {
                             val ready = listOfNotNull((grouped as? ScreenRead.Ready)?.draft, (original as? ScreenRead.Ready)?.draft)
-                                .maxByOrNull { listOfNotNull(it.product, it.merchant, it.transactionTime, it.paymentChannel, it.fundingMethod).size }
+                                .maxByOrNull { (if (it.product != null) 8 else 0) + listOfNotNull(it.orderPlatform, it.merchant, it.transactionTime, it.paymentChannel, it.fundingMethod).size }
                             if (ready != null) showReview(ready)
                             else showCaptureError((grouped as ScreenRead.Uncertain).reason)
                         }
@@ -288,46 +288,83 @@ class ScreenLedgerService : Service() {
         }.ifBlank { text.text }
     }
 
-    private fun showReview(draft: ScreenDraft) = panel(true) {
+    private fun showReview(draft: ScreenDraft) = panel(true, editable = true) {
         val entry = draft.entry
+        val context = this@ScreenLedgerService
         val details = listOf(
             "${entry.kind.label}  ${money(entry.cents)}",
-            "商品  ${draft.product ?: "未识别"}",
-            "商户  ${draft.merchant ?: "未识别"}",
-            draft.orderPlatform?.let { "订单平台  $it" },
+            draft.merchant?.let { "商户  $it" },
             "交易时间  ${draft.transactionTime ?: "未识别（记到 ${entry.date}）"}",
-            "支付渠道  ${draft.paymentChannel ?: "未识别"}",
-            "付款方式  ${draft.fundingMethod ?: "未识别"}"
+            draft.paymentChannel?.let { "支付渠道  $it" },
+            draft.fundingMethod?.let { "付款方式  $it" }
         )
-        addView(TextView(this@ScreenLedgerService).apply {
+        addView(TextView(context).apply {
             text = details.filterNotNull().joinToString("\n")
             textSize = 16f
             maxWidth = dp(300)
             setTextColor(0xff17263a.toInt())
             setPadding(dp(10), dp(8), dp(10), dp(4))
         })
-        val buttons = LinearLayout(this@ScreenLedgerService)
+        val platform = EditText(context).apply {
+            hint = "平台"
+            contentDescription = "平台"
+            setSingleLine()
+            setText(draft.orderPlatform ?: draft.paymentChannel.orEmpty())
+        }
+        val subject = EditText(context).apply {
+            hint = "商品或服务"
+            contentDescription = "商品或服务"
+            setSingleLine()
+            setText(draft.product ?: when (entry.kind) {
+                Kind.TRANSFER, Kind.INCOME -> entry.kind.label
+                else -> ""
+            })
+        }
+        val fields = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(platform, LinearLayout.LayoutParams(dp(96), -2))
+            addView(TextView(context).apply { text = " · "; textSize = 18f })
+            addView(subject, LinearLayout.LayoutParams(dp(164), -2))
+        }
+        addView(fields)
+        val buttons = LinearLayout(context)
         buttons.addView(action("取消", ::showButton))
-        val save = action("确认入账") {
-            buttons.isEnabled = false
+        buttons.addView(action("确认入账") {
+            val platformName = platform.text.toString().trim().take(40)
+            val subjectName = subject.text.toString().trim().take(100)
+            if (platformName.isBlank()) {
+                platform.error = "请补填平台"
+                return@action
+            }
+            if (subjectName.isBlank()) {
+                subject.error = "请补填商品或服务"
+                return@action
+            }
+            val confirmed = draft.confirmed(platformName, subjectName)
             for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = false
+            platform.isEnabled = false
+            subject.isEnabled = false
             scope.launch {
                 try {
                     val stored = withContext(Dispatchers.IO) {
-                        LedgerDb.open(applicationContext).entries().insertNew(listOf(entry)).single() != -1L
+                        LedgerDb.open(applicationContext).entries().insertNew(listOf(confirmed)).single() != -1L
                     }
                     toast(if (stored) "已加入青账流水" else "这笔交易已经入账")
+                    if (display != null) showButton()
                 } catch (_: android.database.SQLException) {
+                    for (i in 0 until buttons.childCount) buttons.getChildAt(i).isEnabled = true
+                    platform.isEnabled = true
+                    subject.isEnabled = true
                     toast("保存失败，请重试。")
                 }
-                if (display != null) showButton()
             }
-        }
-        buttons.addView(save)
+        })
         addView(buttons)
     }
 
-    private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL, content: LinearLayout.() -> Unit) {
+    private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL,
+        editable: Boolean = false, content: LinearLayout.() -> Unit
+    ) {
         if (display == null || !Settings.canDrawOverlays(this)) { stopSelf(); return }
         clearOverlay()
         val view = LinearLayout(this).apply {
@@ -338,12 +375,19 @@ class ScreenLedgerService : Service() {
                 setStroke(dp(1), 0xff9ab2cf.toInt())
             }
             if (vertical) setPadding(dp(4), dp(3), dp(4), dp(3))
+            if (editable) {
+                isFocusableInTouchMode = true
+                descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
+                requestFocus()
+            }
             content()
         }
         val params = WindowManager.LayoutParams(
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+            if (editable) WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
         ).apply {
+            if (editable) softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
             gravity = position
             x = dp(12)
             if (position and Gravity.VERTICAL_GRAVITY_MASK == Gravity.BOTTOM) y = dp(24)

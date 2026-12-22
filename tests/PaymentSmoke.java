@@ -31,7 +31,7 @@ class PaymentSmoke {
         ScreenDraft detail = ScreenLedgerRulesKt.recognizeScreen(
             "微信支付\n支付成功\n¥28.80\n实付金额\n¥28.80\n订单金额 ¥30.00\n优惠 ¥1.20\n商品说明 红烧牛肉面\n商户全称\n邻里食堂\n支付时间 2026-12-20 13:42:18\n付款方式 某银行储蓄卡",
             today);
-        check(detail != null && detail.getEntry().getCents() == 2880 && detail.getEntry().getTitle().equals("红烧牛肉面"), "prefer actual amount and product");
+        check(detail != null && detail.getEntry().getCents() == 2880 && detail.getEntry().getTitle().equals("微信支付 · 红烧牛肉面"), "prefer actual amount and product");
         check(detail.getMerchant().equals("邻里食堂") && detail.getPaymentChannel().equals("微信支付")
             && detail.getFundingMethod().equals("某银行储蓄卡") && detail.getTransactionTime().equals("2026-12-20 13:42:18"), "merchant, channel, method and time");
         ScreenDraft meituan = ScreenLedgerRulesKt.recognizeScreen(
@@ -51,6 +51,17 @@ class PaymentSmoke {
             "Refund priority over original amount");
         check(ScreenLedgerRulesKt.readScreen("支付成功\n商品说明 小票", today) instanceof ScreenRead.Uncertain, "missing amount reason");
         check(ScreenLedgerRulesKt.recognizeScreen("美团\n待支付\n实付 ¥1.00", today) == null, "unpaid order excluded");
+        ScreenDraft plainTitle = ScreenLedgerRulesKt.recognizeScreen(
+            "美团\n老相机\n订单详情\n订单状态 已完成\n合计实付 ￥22.00\n支付方式 支付宝",
+            today);
+        check(plainTitle != null && plainTitle.getProduct().equals("老相机") &&
+            plainTitle.getEntry().getTitle().equals("美团 · 老相机"), "unlabeled order title keeps order platform");
+        check(plainTitle.getPaymentChannel().equals("支付宝"), "payment channel remains separate");
+        check(plainTitle.confirmed("美团", "胶卷老相机").getTitle().equals("美团 · 胶卷老相机"), "corrected entry title");
+        ScreenDraft inlineTitle = ScreenLedgerRulesKt.recognizeScreen("美团•老相机\n订单状态 已完成\n合计实付 ¥22.00", today);
+        check(inlineTitle != null && inlineTitle.getEntry().getTitle().equals("美团 · 老相机"), "inline platform and title");
+        ScreenDraft noProduct = ScreenLedgerRulesKt.recognizeScreen("美团\n订单详情\n商户名称 老相机商店\n订单状态 已完成\n合计实付 ¥22.00", today);
+        check(noProduct != null && noProduct.getProduct() == null, "merchant name is not guessed as product");
         System.out.println("Payment smoke tests passed");
     }
 }
