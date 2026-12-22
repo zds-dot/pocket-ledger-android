@@ -1,6 +1,6 @@
 # 青账 · Pocket Ledger
 
-独立的安卓本地记账应用。0.2.15 是本地记账与支付采集开发预览。
+独立的安卓本地记账应用。0.2.16 是本地记账与支付采集开发预览。
 
 ## 使用
 
@@ -22,7 +22,9 @@
 2. 同意安卓的全屏共享。青账直接请求整个屏幕，无需选择单个应用。
 3. 打开支付或订单详情，点悬浮红点。浮层显示截屏、整页 OCR、账单整理、写入四个阶段。金额、方向、平台和去重条件满足时直接记入「其他」，缺少关键信息则送入首页「待处理识屏」。
 
-使用随包发布的 ML Kit 中文 OCR，离线本机处理。待处理 OCR 文本仅保留在当前进程内。文字记账使用本地解析规则。规则兼容美团已完成订单、微信及支付宝交易详情的常见写法，包括货物、菜品、服务以及实付、实收、退款金额。每次点击只取一帧，截图不落盘。没有明确状态、出现多个金额或系统未提供画面时不入账。长按红点可拖动，松手保存位置。长按不移动可打开关闭菜单，会话五分钟后自动关闭。
+ARM64 设备优先使用随包发布的 PP-OCRv6 small，其他设备或主 OCR 失败时使用 ML Kit 中文 OCR，均在本机离线运行。待处理 OCR 文本仅保留在当前进程内。文字记账使用本地解析规则。规则兼容美团已完成订单、微信及支付宝交易详情的常见写法，包括货物、菜品、服务以及实付、实收、退款金额。每次点击只取一帧，截图不落盘。没有明确状态、出现多个金额或系统未提供画面时不入账。长按红点可拖动，松手保存位置。长按不移动可打开关闭菜单，会话五分钟后自动关闭。
+
+支付识屏使用 [PaddleOCR Android SDK](https://github.com/PaddlePaddle/PaddleOCR/tree/5cf92330404ea5860077b488557bdce2268e980e/deploy/ppocr-android/ppocr-sdk) 及 PP-OCRv6 small [检测模型](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx)和[识别模型](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx)。运行依赖 [ONNX Runtime](https://github.com/microsoft/onnxruntime) 和 [QuickBird OpenCV Android](https://github.com/QuickBirdEng/opencv-android) 4.5.3.0 的 ARM64 库。
 
 ## 微信与支付宝
 

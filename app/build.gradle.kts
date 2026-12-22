@@ -12,10 +12,20 @@ android {
         applicationId = "cn.zds.pocketledger"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.2.15"
+        versionCode = 19
+        versionName = "0.2.16"
     }
     buildFeatures { compose = true }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += setOf(
+                "lib/armeabi-v7a/libonnxruntime*.so",
+                "lib/x86/libonnxruntime*.so",
+                "lib/x86_64/libonnxruntime*.so",
+            )
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -24,6 +34,8 @@ android {
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
+    implementation(files("libs/opencv-4.5.3.0-arm64.aar"))
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

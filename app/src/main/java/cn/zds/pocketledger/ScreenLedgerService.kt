@@ -37,6 +37,7 @@ class ScreenLedgerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val windows by lazy { getSystemService(WindowManager::class.java) }
     private val dotPrefs by lazy { getSharedPreferences("capture-dot", MODE_PRIVATE) }
+    private var paddle: com.paddle.ocr.PaddleOCR? = null
     private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -189,10 +190,52 @@ class ScreenLedgerService : Service() {
                 showCaptureError("识别超时，请重试。")
             }
         }
+        main.postDelayed(timeout, 15_000L)
+        if ("arm64-v8a" in Build.SUPPORTED_ABIS) recognizeWithPaddle(bitmap, ticket, timeout)
+        else recognizeWithMlKit(bitmap, ticket, timeout)
+    }
+
+    private fun recognizeWithPaddle(bitmap: Bitmap, ticket: Int, timeout: Runnable) {
+        scope.launch {
+            val result = try {
+                val engine = paddle ?: withContext(Dispatchers.IO) {
+                    System.loadLibrary("opencv_java4")
+                    com.paddle.ocr.PaddleOCR.create(applicationContext)
+                }.also { paddle = it }
+                val lines = engine.recognize(bitmap).results
+                val spans = lines.map { line ->
+                    val points = line.box.points
+                    val top = points.minOf { it.y }
+                    val bottom = points.maxOf { it.y }
+                    TextSpan(line.text, points.minOf { it.x }, (top + bottom) / 2, bottom - top)
+                }
+                groupRows(spans) to lines.joinToString("\n") { it.text }
+            } catch (e: CancellationException) {
+                bitmap.recycle()
+                throw e
+            } catch (_: LinkageError) {
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (ticket != captureTicket || display == null) {
+                bitmap.recycle()
+                main.removeCallbacks(timeout)
+            } else if (result == null) {
+                recognizeWithMlKit(bitmap, ticket, timeout)
+            } else {
+                bitmap.recycle()
+                main.removeCallbacks(timeout)
+                processCapturedText(result.first, result.second, ticket)
+            }
+        }
+    }
+
+
+    private fun recognizeWithMlKit(bitmap: Bitmap, ticket: Int, timeout: Runnable) {
         try {
             val engine = recognizer ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
                 .also { recognizer = it }
-            main.postDelayed(timeout, 15_000L)
             engine.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
                 bitmap.recycle()
                 main.removeCallbacks(timeout)
@@ -347,22 +390,29 @@ class ScreenLedgerService : Service() {
         })
     }
 
-    private fun screenRows(text: com.google.mlkit.vision.text.Text): String {
-        val lines = text.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
-            .sortedBy { it.boundingBox!!.centerY() }
-        val rows = mutableListOf<MutableList<com.google.mlkit.vision.text.Text.Line>>()
-        for (line in lines) {
-            val box = line.boundingBox!!
-            val last = rows.lastOrNull()
-            val anchor = last?.first()?.boundingBox
-            if (last != null && anchor != null &&
-                kotlin.math.abs(anchor.centerY() - box.centerY()) <= minOf(anchor.height(), box.height()) / 2
-            ) last.add(line)
-            else rows.add(mutableListOf(line))
+    private data class TextSpan(val text: String, val left: Float, val centerY: Float, val height: Float)
+
+    private fun screenRows(text: com.google.mlkit.vision.text.Text): String = groupRows(
+        text.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                line.boundingBox?.let { box ->
+                    TextSpan(line.text, box.left.toFloat(), box.exactCenterY(), box.height().toFloat())
+                }
+            }
         }
-        return rows.joinToString("\n") { row ->
-            row.sortedBy { it.boundingBox!!.left }.joinToString(" ") { it.text }
-        }.ifBlank { text.text }
+    ).ifBlank { text.text }
+
+    private fun groupRows(spans: List<TextSpan>): String {
+        val rows = mutableListOf<MutableList<TextSpan>>()
+        for (span in spans.sortedBy(TextSpan::centerY)) {
+            val row = rows.lastOrNull()
+            val anchor = row?.first()
+            if (row != null && anchor != null &&
+                kotlin.math.abs(anchor.centerY - span.centerY) <= minOf(anchor.height, span.height) / 2
+            ) row.add(span)
+            else rows.add(mutableListOf(span))
+        }
+        return rows.joinToString("\n") { row -> row.sortedBy(TextSpan::left).joinToString(" ", transform = TextSpan::text) }
     }
 
     private fun processCapturedText(groupedText: String, fullText: String, ticket: Int) {
@@ -470,6 +520,11 @@ class ScreenLedgerService : Service() {
         projection?.stop()
         projection = null
         recognizer?.close()
+        val engine = paddle
+        val job = scope.coroutineContext[Job]
+        job?.invokeOnCompletion {
+            if (engine != null) CoroutineScope(Dispatchers.IO).launch { engine.release() }
+        }
         scope.cancel()
         super.onDestroy()
     }
