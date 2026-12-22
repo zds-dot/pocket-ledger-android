@@ -95,7 +95,7 @@ class ScreenLedgerService : Service() {
     }
 
     private fun dimensions(w: Int, h: Int): Boolean {
-        val scale = minOf(1.0, 2000.0 / maxOf(w, h, 1))
+        val scale = minOf(1.0, 2400.0 / maxOf(w, h, 1))
         val newWidth = (w * scale).roundToInt().coerceAtLeast(1)
         val newHeight = (h * scale).roundToInt().coerceAtLeast(1)
         val changed = width != newWidth || height != newHeight
@@ -178,7 +178,7 @@ class ScreenLedgerService : Service() {
             bitmap.recycle()
             if (display != null) {
                 processing = false
-                val entry = if (task.isSuccessful) recognizeScreen(task.result.text, LocalDate.now()) else null
+                val entry = if (task.isSuccessful) recognizeScreen(screenRows(task.result), LocalDate.now()) else null
                 if (entry == null) {
                     toast("没有识别出唯一金额和交易状态，请打开交易详情重试。")
                     showButton()
@@ -188,14 +188,56 @@ class ScreenLedgerService : Service() {
     }
 
     private fun showButton() = panel(false) {
-        addView(action("识屏记账", ::requestFrame))
-        addView(action("×") { stopSelf() }.apply { contentDescription = "关闭悬浮记账" })
+        val context = this@ScreenLedgerService
+        addView(FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            contentDescription = "识屏记账，长按关闭"
+            isClickable = true
+            setOnClickListener { requestFrame() }
+            setOnLongClickListener { stopSelf(); true }
+            addView(android.view.View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xffd62e3d.toInt())
+                    setStroke(dp(2), 0xffffffff.toInt())
+                }
+                elevation = dp(4).toFloat()
+            }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        })
     }
 
-    private fun showReview(entry: Entry) = panel(true) {
+    private fun screenRows(text: com.google.mlkit.vision.text.Text): String {
+        val lines = text.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
+            .sortedBy { it.boundingBox!!.centerY() }
+        val rows = mutableListOf<MutableList<com.google.mlkit.vision.text.Text.Line>>()
+        for (line in lines) {
+            val box = line.boundingBox!!
+            val last = rows.lastOrNull()
+            val anchor = last?.first()?.boundingBox
+            if (last != null && anchor != null &&
+                kotlin.math.abs(anchor.centerY() - box.centerY()) <= minOf(anchor.height(), box.height()) / 2
+            ) last.add(line)
+            else rows.add(mutableListOf(line))
+        }
+        return rows.joinToString("\n") { row ->
+            row.sortedBy { it.boundingBox!!.left }.joinToString(" ") { it.text }
+        }.ifBlank { text.text }
+    }
+
+    private fun showReview(draft: ScreenDraft) = panel(true) {
+        val entry = draft.entry
+        val details = listOf(
+            "${entry.kind.label}  ${money(entry.cents)}",
+            "商品  ${draft.product ?: "未识别"}",
+            "商户  ${draft.merchant ?: "未识别"}",
+            "交易时间  ${draft.transactionTime ?: "未识别（记到 ${entry.date}）"}",
+            "支付渠道  ${draft.paymentChannel ?: "未识别"}",
+            "付款方式  ${draft.fundingMethod ?: "未识别"}"
+        )
         addView(TextView(this@ScreenLedgerService).apply {
-            text = "${entry.title}  ${money(entry.cents)}\n${entry.date}"
+            text = details.joinToString("\n")
             textSize = 16f
+            maxWidth = dp(300)
             setTextColor(0xff17263a.toInt())
             setPadding(dp(10), dp(8), dp(10), dp(4))
         })
@@ -225,12 +267,12 @@ class ScreenLedgerService : Service() {
         clearOverlay()
         val view = LinearLayout(this).apply {
             orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            background = GradientDrawable().apply {
+            if (vertical) background = GradientDrawable().apply {
                 setColor(0xfff4f8ff.toInt())
                 cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), 0xff9ab2cf.toInt())
             }
-            setPadding(dp(4), dp(3), dp(4), dp(3))
+            if (vertical) setPadding(dp(4), dp(3), dp(4), dp(3))
             content()
         }
         val params = WindowManager.LayoutParams(

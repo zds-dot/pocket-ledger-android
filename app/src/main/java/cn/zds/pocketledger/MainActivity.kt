@@ -199,14 +199,11 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.5", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.6", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
-                        ScreenLedgerSettings()
-                        Spacer(Modifier.height(12.dp))
-                        PaymentNoticeSettings()
                         HistoricalBillImport(model)
                         TextButton(onClick = { creating = true }) { Text("批量文字录入／手动表单") }
                     }
@@ -433,6 +430,7 @@ private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Un
                     listOf(Kind.EXPENSE, Kind.INCOME).forEach { choice ->
                         FilterChip(kind == choice, { if (kind != choice) assigned = null; kind = choice }, { Text(choice.label, color = if (choice == Kind.INCOME) IncomeColor else ExpenseColor) })
                     }
+                    ScreenLedgerButton()
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -490,58 +488,24 @@ private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Un
 }
 
 @Composable
-private fun ScreenLedgerSettings() {
+private fun ScreenLedgerButton() {
     val context = LocalContext.current
-    var status by remember { mutableStateOf("") }
     val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
         if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
             context.startForegroundService(Intent(context, ScreenLedgerService::class.java).putExtra("projection", data))
-            status = "切到交易详情，点屏幕右侧「识屏记账」。"
+        }
+    }
+    OutlinedButton(onClick = {
+        if (Settings.canDrawOverlays(context)) {
+            val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            capture.launch(manager.createScreenCaptureIntent())
         } else {
-            status = "未授权屏幕共享。"
+            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:" + context.packageName)))
+            android.widget.Toast.makeText(context, "允许青账显示在其他应用上层后，返回再点一次。", android.widget.Toast.LENGTH_LONG).show()
         }
-    }
-    Text("悬浮记账", style = MaterialTheme.typography.titleMedium)
-    Text("点悬浮按钮时才识别当前画面，核对后入账。悬浮按钮可随时关闭，五分钟后自动结束。")
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = {
-            if (Settings.canDrawOverlays(context)) {
-                val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
-                capture.launch(manager.createScreenCaptureIntent())
-            } else {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    android.net.Uri.parse("package:" + context.packageName)))
-                status = "允许青账显示在其他应用上层后，返回这里再点一次。"
-            }
-        }) { Text("开启悬浮记账") }
-        TextButton(onClick = {
-            context.stopService(Intent(context, ScreenLedgerService::class.java))
-            status = "悬浮记账已关闭。"
-        }) { Text("关闭") }
-    }
-    if (status.isNotBlank()) Text(status)
-}
-
-@Composable
-private fun PaymentNoticeSettings() {
-    val context = LocalContext.current
-    val prefs = remember(context) { captureSettings(context) }
-    Text("支付通知自动记账", style = MaterialTheme.typography.titleMedium)
-    Text("授权后只识别所选应用中能确定金额的支付、收款、退款或已完成转账的通知。旧账单和未发到本机的交易不在采集范围内。")
-    listOf(WECHAT to "微信", ALIPAY to "支付宝").forEach { (source, label) ->
-        var enabled by remember { mutableStateOf(prefs.getBoolean(source, false)) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(label)
-            Switch(checked = enabled, onCheckedChange = {
-                enabled = it
-                prefs.edit().putBoolean(source, it).apply()
-            })
-        }
-    }
-    OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
-        Text("打开系统通知使用权设置")
-    }
+    }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("悬浮记账") }
 }
 
 @Composable

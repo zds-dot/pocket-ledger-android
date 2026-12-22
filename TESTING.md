@@ -36,3 +36,8 @@ java '-Dfile.encoding=UTF-8' -cp "app/build/tmp/kotlin-classes/debug;$($stdlib.F
 - Gradle 调试包、LedgerSmoke 和 PaymentSmoke 通过，覆盖识屏结果中的转账、支付、金额歧义、待收款、单号去重和日期。
 - 调试包清单不包含 INTERNET 权限。
 - 真实支付页面的识别取决于系统共享范围和支付应用是否允许截图。需要授权后做真机验收。
+
+## 0.2.6
+
+- 调试包构建和两组本地测试通过。识屏样例覆盖商品、商户、付款方式、支付渠道、交易日期和时分秒，以及同时显示原价、优惠和实付的情况。
+- 移除支付通知服务，历史 CSV 导入保留。
