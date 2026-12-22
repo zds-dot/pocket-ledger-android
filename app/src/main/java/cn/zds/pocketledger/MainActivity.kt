@@ -199,7 +199,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.3", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.4", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -492,7 +492,7 @@ private fun PaymentNoticeSettings() {
     val context = LocalContext.current
     val prefs = remember(context) { captureSettings(context) }
     Text("支付通知自动记账", style = MaterialTheme.typography.titleMedium)
-    Text("授权后只识别所选应用中能确定金额的支付、收款或退款通知。旧账单和未发到本机的交易不在采集范围内。")
+    Text("授权后只识别所选应用中能确定金额的支付、收款、退款或已完成转账的通知。旧账单和未发到本机的交易不在采集范围内。")
     listOf(WECHAT to "微信", ALIPAY to "支付宝").forEach { (source, label) ->
         var enabled by remember { mutableStateOf(prefs.getBoolean(source, false)) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

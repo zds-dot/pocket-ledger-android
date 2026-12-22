@@ -15,7 +15,8 @@ internal fun captureSettings(context: Context) =
 
 private val success = mapOf(
     "支付成功" to Kind.EXPENSE, "付款成功" to Kind.EXPENSE, "消费成功" to Kind.EXPENSE,
-    "收款成功" to Kind.INCOME, "退款成功" to Kind.REFUND, "退款到账" to Kind.REFUND
+    "收款成功" to Kind.INCOME, "退款成功" to Kind.REFUND, "退款到账" to Kind.REFUND,
+    "转账成功" to Kind.TRANSFER, "转账已到账" to Kind.TRANSFER, "转账已收款" to Kind.TRANSFER
 )
 private val amountPattern = Regex("[¥￥]\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.,])|(?<![0-9.,-])([0-9]+(?:\\.[0-9]{1,2})?)\\s*元")
 private val reference = Regex("(?:交易单号|订单编号|交易号)[：:\\s]*([0-9A-Za-z_-]{8,64})")
@@ -23,12 +24,13 @@ private val reference = Regex("(?:交易单号|订单编号|交易号)[：:\\s]*
 internal fun noticeEntry(source: String, title: String, text: String, eventKey: String, time: Long): Entry? {
     val channel = when (source) { WECHAT -> "微信支付"; ALIPAY -> "支付宝"; else -> return null }
     val content = text.trim()
-    if (listOf("失败", "取消", "验证码", "待支付", "免密", "转账").any(content::contains)) return null
+    if (listOf("失败", "取消", "验证码", "待支付", "免密", "待收款", "等待收款", "待确认", "等待确认", "未领取", "已退回").any(content::contains)) return null
     val normalizedTitle = title.trim()
     val kind = success[normalizedTitle] ?: when (normalizedTitle) {
-        channel, "交易提醒", "账单通知" -> success.entries.firstOrNull { content.startsWith(it.key) }?.value
+        channel, "交易提醒", "账单通知", "转账通知", "转账提醒" -> success.entries.firstOrNull { content.startsWith(it.key) }?.value
         else -> null
     } ?: return null
+    if ("转账" in content && kind != Kind.TRANSFER) return null
     val amounts = amountPattern.findAll(content).mapNotNull {
         cents(it.groupValues[1].ifEmpty { it.groupValues[2] })
     }.toList()

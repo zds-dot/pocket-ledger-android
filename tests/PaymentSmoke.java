@@ -23,6 +23,16 @@ class PaymentSmoke {
         check(notification != null && notification.getId().equals(expense.getId()), "cross-source reference match");
         check(PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "张三", "支付成功 ¥12.34", "next", 1797897600000L) == null, "chat ignored");
         check(PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "支付成功", "金额 ¥12.34 余额 ¥50", "next", 1797897600000L) == null, "ambiguous amount ignored");
+        Entry transfer = PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "微信支付",
+            "转账成功 ¥1.00", "friend-transfer", 1797897600000L);
+        check(transfer != null && transfer.getKind() == Kind.TRANSFER && transfer.getCents() == 100, "completed transfer");
+        check(LedgerKt.totals(java.util.List.of(transfer)).getBalance() == 0L, "transfer visible outside totals");
+        check(PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "转账通知", "转账成功 ¥1.00 待收款",
+            "pending", 1797897600000L) == null, "pending transfer not booked");
+        check(PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "好友", "转账成功 ¥1.00",
+            "chat", 1797897600000L) == null, "friend chat alone not booked");
+        check(PaymentNoticeListenerKt.noticeEntry("com.eg.android.AlipayGphone", "转账成功", "¥1.00 已退回",
+            "returned", 1797897600000L) == null, "returned transfer not booked as completed");
         System.out.println("Payment smoke tests passed");
     }
 }
