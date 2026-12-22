@@ -1,7 +1,11 @@
 package cn.zds.pocketledger
 
 import android.os.Bundle
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,9 +26,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -53,7 +60,9 @@ class MainActivity : ComponentActivity() {
 private fun LedgerScreen(model: LedgerViewModel) {
     val entries by model.entries.collectAsState()
     var settings by rememberSaveable { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(settings) { settings = false }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
@@ -72,7 +81,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
         bottomBar = {
             if (!settings) Column(Modifier.imePadding().navigationBarsPadding()) {
                 QuickPad(model, saved = {
-                    monthText = YearMonth.now().toString()
+                    monthText = YearMonth.now().toString(); selectedDate = null; selectedCategory = null
                     query = ""
                     filter = null
                     notice("已记一笔")
@@ -95,24 +104,30 @@ private fun LedgerScreen(model: LedgerViewModel) {
                 if (!settings) {
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { monthText = month.minusMonths(1).toString() }) { Text("上月") }
+                            TextButton(onClick = { monthText = month.minusMonths(1).toString(); selectedDate = null; selectedCategory = null }) { Text("上月") }
                             Text("${month.year} 年 ${month.monthValue} 月", fontWeight = FontWeight.Medium)
-                            TextButton(onClick = { monthText = month.plusMonths(1).toString() }) { Text("下月") }
+                            TextButton(onClick = { monthText = month.plusMonths(1).toString(); selectedDate = null; selectedCategory = null }) { Text("下月") }
                         }
                     }
                     item { Summary(totals(monthly)) }
                     item {
-                        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起分类统计" else "展开分类统计") }
+                        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起日历和分类统计" else "展开日历和分类统计") }
                     }
                     if (expanded) {
+                        item {
+                            Text("账单日历", style = MaterialTheme.typography.titleMedium)
+                            LedgerCalendar(month, monthly, selectedDate) { selectedDate = it }
+                            Text("分类净支出", style = MaterialTheme.typography.titleMedium)
+                        }
                         val groups = monthly.filter { it.kind == Kind.EXPENSE || it.kind == Kind.REFUND }
                             .groupBy(Entry::category).mapValues { totals(it.value).expense }
                             .entries.sortedByDescending { it.value }
-                        if (groups.isEmpty()) item { Text("本月暂无支出。") }
-                        items(groups) { group ->
-                            Card(onClick = { query = group.key; filter = null; expanded = false }, modifier = Modifier.fillMaxWidth()) {
+                        if (groups.isEmpty()) item { Text("本月暂无支出。") } else item { ExpensePie(groups) }
+                        items(groups, key = { "category:" + it.key }) { group ->
+                            Card(onClick = { selectedCategory = group.key; filter = null; expanded = false }, modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(group.key)
+                                    val chartIndex = groups.filter { it.value > 0 }.indexOf(group)
+                                    Text(group.key, color = if (chartIndex >= 0) chartColors[chartIndex % chartColors.size] else Ink)
                                     Text(money(group.value))
                                 }
                             }
@@ -122,13 +137,21 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     item {
                         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索本月流水") }, singleLine = true)
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            (listOf(null) + Kind.entries).forEach { kind ->
+                            listOf(null, Kind.EXPENSE, Kind.INCOME).forEach { kind ->
                                 FilterChip(filter == kind, { filter = kind }, { Text(kind?.label ?: "全部") })
                             }
                         }
                     }
+                    if (selectedCategory != null) item {
+                        FilterChip(true, { selectedCategory = null }, { Text("${selectedCategory} ×") })
+                    }
+                    if (selectedDate != null && !expanded) item {
+                        FilterChip(true, { selectedDate = null }, { Text("${selectedDate} ×") })
+                    }
                     val visible = monthly.filter { entry ->
-                        (filter == null || filter == entry.kind) &&
+                        (selectedDate == null || entry.date == selectedDate) &&
+                            (selectedCategory == null || entry.category == selectedCategory) &&
+                            (filter == null || filter == entry.kind || (filter == Kind.EXPENSE && entry.kind == Kind.REFUND)) &&
                             listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
                     }
                     if (visible.isEmpty()) item { Text(if (monthly.isEmpty()) "本月暂无流水。" else "没有符合条件的流水。") }
@@ -137,11 +160,13 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.1.1", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.0", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
+                        PaymentNoticeSettings()
+                        HistoricalBillImport(model)
                         TextButton(onClick = { creating = true }) { Text("批量文字录入／手动表单") }
                     }
                 }
@@ -153,7 +178,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
             EntryDialog(null, { creating = false }, { rows, done ->
                 model.save(rows) { ok ->
                     done(ok)
-                    if (ok) { creating = false; monthText = rows.first().date.take(7); settings = false; filter = null; query = "" }
+                    if (ok) { creating = false; monthText = rows.first().date.take(7); selectedDate = null; selectedCategory = null; settings = false; filter = null; query = "" }
                 }
             })
         }
@@ -321,6 +346,7 @@ private fun EntryDialog(
 private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Unit) {
     var note by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf(Kind.EXPENSE) }
     var busy by remember { mutableStateOf(false) }
     val value = cents(amount)
     fun press(key: String) {
@@ -340,6 +366,11 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
                 Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(Kind.EXPENSE, Kind.INCOME).forEach { choice ->
+                        FilterChip(kind == choice, { kind = choice }, { Text(choice.label) })
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
                         note, { note = it }, Modifier.weight(1f),
@@ -366,9 +397,9 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
                         onClick = {
                             val confirmed = cents(amount) ?: return@Button
                             busy = true
-                            val title = note.trim().ifBlank { "日常支出" }
-                            model.save(listOf(Entry(title = title, cents = confirmed, kind = Kind.EXPENSE,
-                                category = category(title, Kind.EXPENSE)))) { ok ->
+                            val title = note.trim().ifBlank { if (kind == Kind.INCOME) "日常收入" else "日常支出" }
+                            model.save(listOf(Entry(title = title, cents = confirmed, kind = kind,
+                                category = category(title, kind)))) { ok ->
                                 busy = false
                                 if (ok) {
                                     note = ""
@@ -384,5 +415,88 @@ private fun QuickPad(model: LedgerViewModel, saved: () -> Unit, failed: () -> Un
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PaymentNoticeSettings() {
+    val context = LocalContext.current
+    val prefs = remember(context) { captureSettings(context) }
+    Text("支付通知自动记账", style = MaterialTheme.typography.titleMedium)
+    Text("授权后只识别所选应用中能确定金额的支付、收款或退款通知。旧账单和未发到本机的交易不在采集范围内。")
+    listOf(WECHAT to "微信", ALIPAY to "支付宝").forEach { (source, label) ->
+        var enabled by remember { mutableStateOf(prefs.getBoolean(source, false)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label)
+            Switch(checked = enabled, onCheckedChange = {
+                enabled = it
+                prefs.edit().putBoolean(source, it).apply()
+            })
+        }
+    }
+    OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+        Text("打开系统通知使用权设置")
+    }
+}
+
+@Composable
+private fun HistoricalBillImport(model: LedgerViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<BillPreview?>(null) }
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    preview = withContext(Dispatchers.IO) {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { readBillBytes(it) }
+                            ?: throw java.io.IOException()
+                        parseBill(bytes)
+                    }
+                    message = ""
+                } catch (e: IllegalArgumentException) {
+                    message = e.message ?: "无法识别账单。"
+                } catch (_: java.io.IOException) {
+                    message = "无法打开账单。"
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Text("历史账单", style = MaterialTheme.typography.titleMedium)
+    Text("在微信或支付宝导出个人账单后，选择已解压的 CSV。选取文件后先核对可导入条数。")
+    OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
+        Text("导入微信／支付宝 CSV")
+    }
+    if (message.isNotBlank()) Text(message)
+    preview?.let { bill ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) preview = null },
+            title = { Text("核对账单") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("可识别 ${bill.rows.size} 笔，跳过 ${bill.skipped} 笔。导入时按交易编号去重。")
+                    bill.rows.take(5).forEach { row ->
+                        Text("${row.date} · ${row.title} · ${row.kind.label} ${money(row.cents)}")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && bill.rows.isNotEmpty(), onClick = {
+                    busy = true
+                    model.import(bill.rows) { count ->
+                        busy = false
+                        preview = null
+                        message = if (count == null) "导入失败，请重试。" else "已新增 ${count} 笔，${bill.rows.size - count} 笔已存在。"
+                    }
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { preview = null }, enabled = !busy) { Text("取消") } }
+        )
     }
 }

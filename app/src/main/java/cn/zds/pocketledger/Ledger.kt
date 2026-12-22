@@ -1,6 +1,7 @@
 package cn.zds.pocketledger
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.*
@@ -26,26 +27,48 @@ interface EntryDao {
     @Query("SELECT * FROM entries ORDER BY date DESC, rowid DESC")
     fun observe(): Flow<List<Entry>>
     @Upsert suspend fun save(entries: List<Entry>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertNew(entry: Entry)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertNew(entries: List<Entry>): List<Long>
     @Delete suspend fun delete(entry: Entry)
 }
 
 @Database(entities = [Entry::class], version = 1)
 abstract class LedgerDb : RoomDatabase() {
     abstract fun entries(): EntryDao
+
+    companion object {
+        @Volatile private var instance: LedgerDb? = null
+
+        fun open(context: Context): LedgerDb = instance ?: synchronized(this) {
+            instance ?: Room.databaseBuilder(context.applicationContext, LedgerDb::class.java, "pocket-ledger.db")
+                .build().also { instance = it }
+        }
+    }
 }
 
 class LedgerRepository(private val dao: EntryDao) {
     val entries = dao.observe()
     suspend fun save(entries: List<Entry>) = dao.save(entries)
     suspend fun delete(entry: Entry) = dao.delete(entry)
+    suspend fun import(entries: List<Entry>) = dao.insertNew(entries).count { it != -1L }
 }
 
 class LedgerViewModel(app: Application) : AndroidViewModel(app) {
-    private val database = Room.databaseBuilder(app, LedgerDb::class.java, "pocket-ledger.db").build()
+    private val database = LedgerDb.open(app)
     private val repository = LedgerRepository(database.entries())
     val entries = repository.entries.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     fun save(entries: List<Entry>, finished: (Boolean) -> Unit) = write(finished) { repository.save(entries) }
     fun delete(entry: Entry, finished: (Boolean) -> Unit) = write(finished) { repository.delete(entry) }
+    fun import(entries: List<Entry>, finished: (Int?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                finished(repository.import(entries))
+            } catch (e: android.database.SQLException) {
+                finished(null)
+            }
+        }
+    }
+
     private fun write(finished: (Boolean) -> Unit, operation: suspend () -> Unit) {
         viewModelScope.launch {
             try {

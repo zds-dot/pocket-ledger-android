@@ -1,0 +1,28 @@
+import cn.zds.pocketledger.*;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+
+class PaymentSmoke {
+    private static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) {
+        String header = "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注";
+        String line = "2026-12-22 08:00:00,商户消费,食堂,\"咖啡,牛奶\",支出,¥12.34,余额,支付成功,2026122201,0001,";
+        String fail = "2026-12-22 08:00:00,商户消费,食堂,面条,支出,¥21.00,余额,交易关闭,2026122202,0002,";
+        BillPreview bill = BillImportKt.parseBill(("说明\n" + header + "\n" + line + "\n" + line + "\n" + fail).getBytes(StandardCharsets.UTF_8));
+        check(bill.getRows().size() == 1 && bill.getSkipped() == 2, "WeChat rows and dedup");
+        Entry expense = bill.getRows().get(0);
+        check(expense.getCents() == 1234 && expense.getTitle().equals("咖啡,牛奶"), "exact CSV amount");
+        String ali = "交易时间,交易分类,交易对方,商品说明,收/支,金额（元）,交易状态,交易订单号,商家订单号\n"
+            + "2026-12-22 09:00:00,工资,公司,工资,收入,99.10,交易成功,2026122203,0003";
+        check(BillImportKt.parseBill(ali.getBytes(Charset.forName("GB18030"))).getRows().get(0).getKind() == Kind.INCOME, "Alipay legacy encoding");
+        Entry notification = PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "微信支付",
+            "支付成功 ¥12.34\n交易单号：2026122201", "notice", 1797897600000L);
+        check(notification != null && notification.getId().equals(expense.getId()), "cross-source reference match");
+        check(PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "张三", "支付成功 ¥12.34", "next", 1797897600000L) == null, "chat ignored");
+        check(PaymentNoticeListenerKt.noticeEntry("com.tencent.mm", "支付成功", "金额 ¥12.34 余额 ¥50", "next", 1797897600000L) == null, "ambiguous amount ignored");
+        System.out.println("Payment smoke tests passed");
+    }
+}
