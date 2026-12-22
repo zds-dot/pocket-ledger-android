@@ -4,8 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -71,79 +69,82 @@ internal class CategoryBook(context: Context) {
 @Composable
 internal fun CategoryPicker(
     book: CategoryBook, kind: Kind, suggestion: String, selected: String?,
-    close: () -> Unit, choose: (String?) -> Unit
+    open: Boolean, close: () -> Unit, choose: (String?) -> Unit
 ) {
-    val names = book.list(kind)
     var removing by remember { mutableStateOf<Set<String>>(emptySet()) }
     var adding by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    fun select(name: String?) { choose(name); close() }
+    fun reset() {
+        removing = emptySet()
+        adding = false
+        newName = ""
+        error = ""
+    }
+    fun select(name: String?) { choose(name); reset(); close() }
+    fun add() {
+        val name = newName.trim()
+        if (book.add(kind, name)) select(name)
+        else error = "请输入 1–20 个字符，名称不能重复。"
+    }
 
-    AlertDialog(
-        onDismissRequest = close,
-        title = {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (removing.isEmpty()) "${kind.label}分类" else "已选 ${removing.size} 项", Modifier.weight(1f))
-                if (removing.isNotEmpty()) {
-                    TextButton(onClick = {
-                        book.remove(kind, removing)
-                        if (selected in removing) choose(null)
-                        removing = emptySet()
-                    }) { Text("删除", color = ExpenseColor) }
-                } else {
-                    TextButton(onClick = { adding = true; newName = ""; error = "" }) { Text("＋ 新分类") }
-                }
-            }
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (removing.isEmpty()) {
-                    Text("长按分类可选择删除。")
-                    TextButton(onClick = { select(null) }) { Text("自动 · $suggestion") }
-                }
-                names.forEach { name ->
-                    Row(
-                        Modifier.fillMaxWidth().combinedClickable(
-                            onClick = {
-                                if (removing.isEmpty()) select(name)
-                                else if (name != "其他") removing = if (name in removing) removing - name else removing + name
-                            },
-                            onLongClick = if (name == "其他") null else ({ removing = removing + name })
-                        ).heightIn(min = 46.dp).padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(name, Modifier.weight(1f))
-                        if (name in removing || (removing.isEmpty() && name == selected)) Text("✓")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { if (removing.isEmpty()) close() else removing = emptySet() }) {
-                Text(if (removing.isEmpty()) "关闭" else "取消选择")
+    DropdownMenu(
+        expanded = open,
+        onDismissRequest = { reset(); close() },
+        modifier = Modifier.width(266.dp).heightIn(max = 326.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                when {
+                    removing.isNotEmpty() -> "已选 ${removing.size} 项"
+                    adding -> "新增分类"
+                    else -> "${kind.label}分类"
+                },
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall
+            )
+            when {
+                removing.isNotEmpty() -> TextButton(onClick = {
+                    book.remove(kind, removing)
+                    if (selected in removing) choose(null)
+                    reset()
+                }) { Text("删除", color = ExpenseColor) }
+                adding -> TextButton(onClick = ::add) { Text("添加") }
+                else -> TextButton(onClick = { adding = true }) { Text("＋ 新分类") }
             }
         }
-    )
-    if (adding) {
-        AlertDialog(
-            onDismissRequest = { adding = false },
-            title = { Text("添加${kind.label}分类") },
-            text = {
-                OutlinedTextField(newName, { newName = it; error = "" }, singleLine = true,
-                    label = { Text("分类名称") }, isError = error.isNotBlank(),
-                    supportingText = { if (error.isNotBlank()) Text(error) })
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val name = newName.trim()
-                    if (book.add(kind, name)) {
-                        adding = false
-                        select(name)
-                    } else error = "请输入 1–20 个字符，名称不能重复。"
-                }) { Text("添加") }
-            },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text("取消") } }
-        )
+        if (adding) {
+            OutlinedTextField(
+                newName, { newName = it; error = "" },
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                singleLine = true, label = { Text("分类名称") },
+                isError = error.isNotBlank(),
+                supportingText = { if (error.isNotBlank()) Text(error) }
+            )
+        } else {
+            if (removing.isEmpty()) {
+                DropdownMenuItem({ Text("自动 · $suggestion") }, onClick = { select(null) })
+            } else {
+                DropdownMenuItem({ Text("取消选择") }, onClick = { removing = emptySet() })
+            }
+            book.list(kind).forEach { name ->
+                Row(
+                    Modifier.fillMaxWidth().combinedClickable(
+                        onClick = {
+                            if (removing.isEmpty()) select(name)
+                            else if (name != "其他") removing = if (name in removing) removing - name else removing + name
+                        },
+                        onLongClick = if (name == "其他") null else ({ removing = removing + name })
+                    ).heightIn(min = 46.dp).padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(name, Modifier.weight(1f))
+                    if (name in removing || (removing.isEmpty() && name == selected)) Text("✓")
+                }
+            }
+        }
     }
 }

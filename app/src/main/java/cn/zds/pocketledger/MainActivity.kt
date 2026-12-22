@@ -199,7 +199,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                 } else {
                     item {
-                        Text("青账 0.2.2", style = MaterialTheme.typography.titleLarge)
+                        Text("青账 0.2.3", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
                         Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
                         Spacer(Modifier.height(8.dp))
@@ -438,8 +438,12 @@ private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Un
                         placeholder = { Text("买了什么？可填备注") },
                         singleLine = true, enabled = !busy
                     )
-                    OutlinedButton(onClick = { choosing = true }, enabled = !busy, modifier = Modifier.widthIn(max = 136.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                        Text(assigned ?: "分类", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Box {
+                        OutlinedButton(onClick = { choosing = true }, enabled = !busy,
+                            modifier = Modifier.widthIn(max = 136.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Text(assigned ?: "分类", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                        CategoryPicker(book, kind, suggested, assigned, choosing, { choosing = false }) { assigned = it }
                     }
                     Text("¥" + amount.ifEmpty { "0" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
@@ -481,7 +485,6 @@ private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Un
             }
         }
     }
-    if (choosing) CategoryPicker(book, kind, suggested, assigned, { choosing = false }) { assigned = it }
 }
 
 @Composable
