@@ -119,4 +119,3 @@ fun totals(entries: List<Entry>): Totals = Totals(
     entries.filter { it.kind == Kind.EXPENSE }.sumOf(Entry::cents) -
         entries.filter { it.kind == Kind.REFUND }.sumOf(Entry::cents)
 )
-
